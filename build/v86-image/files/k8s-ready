@@ -7,6 +7,7 @@ set -e
 
 export KUBECONFIG=/etc/kubernetes/admin.conf
 SENTINEL=/run/k8s-ready
+LOG=/var/log/k8s-boot.log
 NODE="${NODE_NAME:-browser-node}"
 
 # Fast path: guest-init.sh drops the sentinel the moment the node is Ready and
@@ -16,18 +17,39 @@ if [ -e "$SENTINEL" ]; then
   exec kubectl get nodes
 fi
 
-printf 'Waiting for browser-k8s to become ready'
-# Poll the sentinel first; if guest-init's own readiness wait timed out it may
-# never appear, so also fall back to checking the node's Ready condition
-# directly. Either condition ends the wait.
+echo "Waiting for browser-k8s to become ready. Boot log follows:"
+echo "-------------------------------------------------------------------"
+# Stream the control-plane boot log so the user watches startup progress (kine ->
+# apiserver -> controllers -> node) instead of a blank wait. The log is written
+# by the k8s OpenRC service; touch it first so `tail -f` doesn't error if it
+# hasn't been created yet this early in boot. Run tail in the background and stop
+# it once we're ready (or on Ctrl-C) via the trap below.
+touch "$LOG" 2>/dev/null || true
+tail -n +1 -f "$LOG" 2>/dev/null &
+TAIL_PID=$!
+cleanup() { kill "$TAIL_PID" 2>/dev/null || true; }
+trap 'cleanup; exit 130' INT TERM
+
+# The cheap, primary signal is the sentinel file that guest-init.sh drops the
+# moment the node is Ready and the default namespace exists. Poll that on a tight
+# loop. Only fall back to an actual `kubectl` call every ~15s — kubectl is a
+# cold-starting 386 Go binary and this script auto-runs during boot, so hammering
+# it every 2s would steal CPU from the apiserver/kubelet still coming up. The
+# kubectl fallback only matters if guest-init's own readiness wait timed out and
+# never wrote the sentinel.
+secs=0
 while [ ! -e "$SENTINEL" ]; do
-  ready=$(kubectl get node "$NODE" \
-    -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-  [ "$ready" = "True" ] && break
-  printf '.'
+  if [ $((secs % 15)) -eq 0 ]; then
+    ready=$(kubectl get node "$NODE" \
+      -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    [ "$ready" = "True" ] && break
+  fi
   sleep 2
+  secs=$((secs + 2))
 done
 
-echo ""
+cleanup
+trap - INT TERM
+echo "-------------------------------------------------------------------"
 echo "browser-k8s is ready."
 exec kubectl get nodes

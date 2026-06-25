@@ -80,12 +80,15 @@ RUN mkdir -p /etc/containerd /opt/cni \
  && sed -i "s#BinaryName = ''#BinaryName = '/usr/bin/crun'#" /etc/containerd/config.toml \
  && mkdir -p /var/lib/containerd /var/lib/kubelet /run/containerd
 
-# Convenience for interactive shells. The trailing hint prints on login while
-# the control plane is still coming up, pointing the user at `k8s-ready` (block
-# until the node is available) instead of polling `kubectl get nodes` by hand.
+# Convenience for interactive shells. The trailing block auto-runs `k8s-ready`
+# at login while the control plane is still coming up, so the user is shown a
+# live "waiting..." line that resolves into `kubectl get nodes` the moment the
+# node is available — no manual polling. Gated to interactive terminals so it
+# stays interruptible (Ctrl-C) and never blocks non-interactive shells; skipped
+# entirely once /run/k8s-ready exists.
 RUN printf 'export KUBECONFIG=/etc/kubernetes/admin.conf\nexport PATH=$PATH:/usr/local/bin\nexport CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock\nalias k=kubectl\nalias k8s-logs="tail -n +1 -f /var/log/k8s-boot.log"\n' \
         > /etc/profile.d/k8s.sh \
- && printf 'if [ ! -e /run/k8s-ready ]; then\n  echo "browser-k8s is still starting. Run k8s-ready to wait for the node, or k8s-logs to watch boot progress."\nfi\n' \
+ && printf 'if [ ! -e /run/k8s-ready ]; then\n  case $- in\n    *i*) [ -t 0 ] && k8s-ready ;;\n  esac\nfi\n' \
         >> /etc/profile.d/k8s.sh
 
 # Generate an initramfs that contains the 9p modules so the kernel can mount its
