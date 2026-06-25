@@ -33,11 +33,18 @@ GIT_MAJOR="$(printf '%s' "$K8S_VERSION" | sed -E 's/^v([0-9]+)\..*/\1/')"
 GIT_MINOR="$(printf '%s' "$K8S_VERSION" | sed -E 's/^v[0-9]+\.([0-9]+)\..*/\1/')"
 BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
-# These are set on BOTH version packages, exactly like kube::version::ldflags.
+# Set on the same four symbol paths kube::version::ldflags uses. k8s vendors
+# client-go and component-base, so the version vars live under BOTH the plain
+# import path AND the k8s.io/kubernetes/vendor/... path depending on how the
+# linker resolves the vendored package; setting all four guarantees a hit.
 make_ldflags() {
   local pkg
   local flags="-s -w"
-  for pkg in k8s.io/component-base/version k8s.io/client-go/pkg/version; do
+  for pkg in \
+    k8s.io/kubernetes/vendor/k8s.io/component-base/version \
+    k8s.io/kubernetes/vendor/k8s.io/client-go/pkg/version \
+    k8s.io/component-base/version \
+    k8s.io/client-go/pkg/version; do
     flags="$flags -X ${pkg}.gitVersion=${K8S_VERSION}"
     flags="$flags -X ${pkg}.gitCommit=${GIT_COMMIT}"
     flags="$flags -X ${pkg}.gitTreeState=clean"

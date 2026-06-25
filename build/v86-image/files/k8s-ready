@@ -1,0 +1,33 @@
+#!/bin/sh
+# Block until browser-k8s is usable, then show the node list. The control plane
+# boots asynchronously in the background (see guest-init.sh / k8s.initd), so a
+# kubectl issued too early fails or hits an empty cluster. Run this instead of
+# repeatedly typing `kubectl get nodes` to know when the node is available.
+set -e
+
+export KUBECONFIG=/etc/kubernetes/admin.conf
+SENTINEL=/run/k8s-ready
+NODE="${NODE_NAME:-browser-node}"
+
+# Fast path: guest-init.sh drops the sentinel the moment the node is Ready and
+# the default namespace exists.
+if [ -e "$SENTINEL" ]; then
+  echo "browser-k8s is ready."
+  exec kubectl get nodes
+fi
+
+printf 'Waiting for browser-k8s to become ready'
+# Poll the sentinel first; if guest-init's own readiness wait timed out it may
+# never appear, so also fall back to checking the node's Ready condition
+# directly. Either condition ends the wait.
+while [ ! -e "$SENTINEL" ]; do
+  ready=$(kubectl get node "$NODE" \
+    -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+  [ "$ready" = "True" ] && break
+  printf '.'
+  sleep 2
+done
+
+echo ""
+echo "browser-k8s is ready."
+exec kubectl get nodes

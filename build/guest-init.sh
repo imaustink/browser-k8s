@@ -11,7 +11,22 @@ set -e
 PKI=/etc/kubernetes/pki
 KUBECONFIG_FILE=/etc/kubernetes/admin.conf
 TOKEN_FILE=/etc/kubernetes/token.csv
+READY_SENTINEL=/run/k8s-ready
 export KUBECONFIG="$KUBECONFIG_FILE"
+
+# This script runs as a backgrounded OpenRC service whose stdout/stderr go to
+# /var/log/k8s-boot.log, so nothing it prints reaches the user's interactive
+# autologin shell on the serial console. `console()` writes a message straight
+# to /dev/console (the v86 serial tty the user is looking at) so important,
+# low-frequency status — "starting" and "READY" — shows up in their terminal
+# without them having to poll `kubectl get nodes`. Best-effort and Docker-safe.
+console() { printf '%s\n' "$*" > /dev/console 2>/dev/null || true; }
+
+rm -f "$READY_SENTINEL" 2>/dev/null || true
+console ""
+console "[browser-k8s] control plane is starting — this takes a minute or two on"
+console "[browser-k8s] emulated 386. Run 'k8s-ready' to wait for it, or 'k8s-logs'"
+console "[browser-k8s] to watch boot progress. A READY banner will appear here."
 
 mkdir -p /var/lib/kine "$PKI"
 
@@ -274,4 +289,16 @@ echo "  node/$NODE_NAME is Ready and the default namespace exists."
 echo "  Try: kubectl get nodes"
 echo "==================================================================="
 echo ""
+
+# Signal readiness to the user's interactive shell: drop a sentinel file that
+# `k8s-ready` polls for, and mirror the banner to /dev/console so it appears in
+# their terminal automatically (the log-file redirect hides the lines above).
+: > "$READY_SENTINEL" 2>/dev/null || true
+console ""
+console "==================================================================="
+console "  browser-k8s is READY"
+console "  node/$NODE_NAME is Ready and the default namespace exists."
+console "  Try: kubectl get nodes"
+console "==================================================================="
+console ""
 wait

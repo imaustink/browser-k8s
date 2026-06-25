@@ -38,6 +38,7 @@ COPY bin/kubelet                 /usr/local/bin/kubelet
 COPY bin/kine                    /usr/local/bin/kine
 COPY bin/kubectl                 /usr/local/bin/kubectl
 COPY guest-init.sh               /usr/local/bin/guest-init.sh
+COPY files/k8s-ready             /usr/local/bin/k8s-ready
 COPY k8s.initd                   /etc/init.d/k8s
 RUN chmod +x /usr/local/bin/* /etc/init.d/k8s \
  && rc-update add k8s default
@@ -79,9 +80,13 @@ RUN mkdir -p /etc/containerd /opt/cni \
  && sed -i "s#BinaryName = ''#BinaryName = '/usr/bin/crun'#" /etc/containerd/config.toml \
  && mkdir -p /var/lib/containerd /var/lib/kubelet /run/containerd
 
-# Convenience for interactive shells.
+# Convenience for interactive shells. The trailing hint prints on login while
+# the control plane is still coming up, pointing the user at `k8s-ready` (block
+# until the node is available) instead of polling `kubectl get nodes` by hand.
 RUN printf 'export KUBECONFIG=/etc/kubernetes/admin.conf\nexport PATH=$PATH:/usr/local/bin\nexport CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock\nalias k=kubectl\nalias k8s-logs="tail -n +1 -f /var/log/k8s-boot.log"\n' \
-        > /etc/profile.d/k8s.sh
+        > /etc/profile.d/k8s.sh \
+ && printf 'if [ ! -e /run/k8s-ready ]; then\n  echo "browser-k8s is still starting. Run k8s-ready to wait for the node, or k8s-logs to watch boot progress."\nfi\n' \
+        >> /etc/profile.d/k8s.sh
 
 # Generate an initramfs that contains the 9p modules so the kernel can mount its
 # root over virtio-9p (v86 serves the rootfs to the guest over 9p).
