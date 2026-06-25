@@ -29,3 +29,6 @@ public/images/v86-k8s/
 
 # Packaged rootfs for Pages deploys (see npm run package:rootfs)
 rootfs.tar
+
+# Packaged build inputs for CI rootfs builds (see npm run package:build-inputs)
+build-inputs.tar.gz

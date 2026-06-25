@@ -1,0 +1,83 @@
+# Rebuilds the v86 rootfs whenever the guest-side image sources change, and
+# updates the `rootfs` release asset that deploy.yml downloads. This removes the
+# old manual loop (build-v86-image.sh -> package:rootfs -> gh release upload).
+#
+# The heavy, rarely-changing inputs — the linux/386 control-plane binaries
+# (build/v86-image/bin/) and the offline container images
+# (build/v86-image/images/) — are gitignored and far too large/slow to rebuild
+# from source in CI. They are hosted once as the `build-inputs` release asset
+# (repo variable BUILD_INPUTS_URL) and refreshed only when they actually change:
+#
+#   npm run package:build-inputs
+#   gh release upload build-inputs build-inputs.tar.gz --clobber
+#
+# Everything the project iterates on day-to-day (guest-init.sh, the Dockerfile,
+# files/k8s-ready, the CNI conflist, k8s.initd, the pause source) lives in git,
+# so a push that touches them triggers this workflow, which bakes them into a
+# fresh rootfs and republishes it. deploy.yml then runs via `workflow_run`.
+
+name: Build v86 rootfs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - build/guest-init.sh
+      - build/v86-image/**
+      - build/pause/**
+      - .github/workflows/build-rootfs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write # upload the rootfs release asset
+
+concurrency:
+  group: build-rootfs
+  cancel-in-progress: true
+
+jobs:
+  build-rootfs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Register binfmt handlers so `docker build --platform linux/386` works.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # copy-to-sha256.py compresses with zstd; on Python < 3.14 it falls back
+      # to the `zstandard` PyPI module.
+      - name: Install zstandard
+        run: pip install zstandard
+
+      - name: Fetch prebuilt build inputs (386 binaries + offline images)
+        env:
+          BUILD_INPUTS_URL: ${{ vars.BUILD_INPUTS_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BUILD_INPUTS_URL" ]; then
+            echo "::error::BUILD_INPUTS_URL is not set. Upload build-inputs.tar.gz (npm run package:build-inputs) as a release asset and set the repo variable."
+            exit 1
+          fi
+          echo "Downloading build inputs…"
+          curl -fSL "$BUILD_INPUTS_URL" -o /tmp/build-inputs.tar.gz
+          tar -C build/v86-image -xzf /tmp/build-inputs.tar.gz
+          test -f build/v86-image/bin/kube-apiserver
+          test -f build/v86-image/images/pause-386.tar
+
+      - name: Build rootfs
+        run: |
+          set -euo pipefail
+          cd build/v86-image
+          ./build-v86-image.sh
+
+      - name: Package rootfs.tar
+        run: tar --no-xattrs -C public/images -cf rootfs.tar v86-k8s
+
+      - name: Publish rootfs release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload rootfs rootfs.tar --clobber

@@ -1,23 +1,42 @@
 # Builds the Vite app and publishes it to GitHub Pages.
 #
-# The ~340 MB v86 rootfs under public/images/v86-k8s/ is gitignored and far too
-# heavy to rebuild in CI (it needs Docker, a 386 cross-toolchain, and the
-# gitignored 386 binaries). Instead, build it once locally and host the tarball:
+# The ~340 MB v86 rootfs under public/images/v86-k8s/ is gitignored and too heavy
+# to keep in git, so this workflow downloads a prebuilt `rootfs.tar` (repo
+# variable ROOTFS_TARBALL_URL) and unpacks it before `vite build`.
 #
+# That tarball is produced automatically by the `build-rootfs` workflow, which
+# rebuilds the image from the committed guest sources (guest-init.sh, the
+# Dockerfile, files/k8s-ready, ...) whenever they change and re-uploads the
+# `rootfs` release asset. This deploy then runs via `workflow_run`, so editing
+# the guest no longer needs a manual rebuild/repackage/upload.
+#
+# First-time / from-scratch setup (also see build-rootfs.yml):
 #   1. cd build/v86-image && ./build-v86-image.sh   # produces public/images/v86-k8s/
 #   2. npm run package:rootfs                        # writes rootfs.tar
 #   3. Upload rootfs.tar as an asset on a GitHub Release (e.g. tag `rootfs`).
-#   4. In repo Settings → Secrets and variables → Actions → Variables, set
-#      ROOTFS_TARBALL_URL to that asset's download URL.
-#   5. Settings → Pages → Source: "GitHub Actions".
-#
-# This workflow then downloads + unpacks the tarball before `vite build`.
+#   4. npm run package:build-inputs                  # writes build-inputs.tar.gz
+#   5. Upload it as the `build-inputs` release asset (the 386 binaries + offline
+#      images CI rebuilds the rootfs from).
+#   6. Settings → Secrets and variables → Actions → Variables: set
+#      ROOTFS_TARBALL_URL and BUILD_INPUTS_URL to those assets' download URLs.
+#   7. Settings → Pages → Source: "GitHub Actions".
 
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
+    # Guest-source changes are handled by build-rootfs.yml, which rebuilds the
+    # rootfs and then triggers this workflow via `workflow_run`. Ignoring those
+    # paths here avoids a first deploy that would ship the stale rootfs.
+    paths-ignore:
+      - build/guest-init.sh
+      - build/v86-image/**
+      - build/pause/**
+  # Re-deploy after the rootfs is rebuilt and republished.
+  workflow_run:
+    workflows: ["Build v86 rootfs"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +52,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # When triggered by build-rootfs completing, only deploy if it succeeded.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     steps:
       - uses: actions/checkout@v4
 

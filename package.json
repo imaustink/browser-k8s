@@ -12,6 +12,7 @@
     "start": "node server/server.mjs",
     "typecheck": "tsc --noEmit",
     "package:rootfs": "COPYFILE_DISABLE=1 tar --no-xattrs -C public/images -cf rootfs.tar v86-k8s && echo 'Wrote rootfs.tar — upload it as a release asset and set the ROOTFS_TARBALL_URL repo variable.'",
+    "package:build-inputs": "COPYFILE_DISABLE=1 tar --no-xattrs -C build/v86-image -czf build-inputs.tar.gz bin images && echo 'Wrote build-inputs.tar.gz (386 binaries + offline images) — upload it as the build-inputs release asset and set BUILD_INPUTS_URL. Only needed when the binaries or offline images change.'",
     "postinstall": "node scripts/setup-assets.mjs"
   },
   "dependencies": {
