@@ -14,6 +14,9 @@ build/rootfs/
 build/*.img
 build/*.tar
 
+# Kubernetes source clone used to cross-compile the linux/386 binaries
+build/.k8s-src/
+
 # Local env
 .env.local
 .env.*.local

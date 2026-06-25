@@ -5,6 +5,16 @@ import type { V86Options } from "./v86";
 // resolve regardless of where the app is mounted.
 const asset = (path: string): string => import.meta.env.BASE_URL + path.replace(/^\//, "");
 
+// fs.json has a stable filename, so a browser/CDN can keep serving a stale copy
+// after a new rootfs is deployed — which boots the OLD image (the content-
+// addressed rootfs-flat/*.bin.zst blobs are immune, since their names are their
+// hashes). Append a per-build cache-busting token (VITE_FS_VERSION, set by CI to
+// a short hash of fs.json) so each deploy fetches the current manifest. No-op
+// locally where the var is unset.
+const fsVersion = import.meta.env.VITE_FS_VERSION as string | undefined;
+const withFsVersion = (url: string): string =>
+  fsVersion ? `${url}?v=${encodeURIComponent(fsVersion)}` : url;
+
 /**
  * How the guest disk/kernel is supplied to v86.
  *
@@ -68,7 +78,7 @@ export function loadConfig(): EmulatorConfig {
     imageSize: envInt(import.meta.env.VITE_IMAGE_SIZE),
     initialStateUrl: import.meta.env.VITE_INITIAL_STATE,
     fsBaseUrl: import.meta.env.VITE_FS_BASE_URL ?? asset("/images/v86-k8s/rootfs-flat/"),
-    fsJsonUrl: import.meta.env.VITE_FS_JSON_URL ?? asset("/images/v86-k8s/fs.json"),
+    fsJsonUrl: import.meta.env.VITE_FS_JSON_URL ?? withFsVersion(asset("/images/v86-k8s/fs.json")),
     cmdline: import.meta.env.VITE_CMDLINE,
   };
 }

@@ -80,6 +80,15 @@ jobs:
         if: ${{ vars.ROOTFS_TARBALL_URL == '' }}
         run: echo "::warning::ROOTFS_TARBALL_URL is not set — the site will deploy but the VM cannot boot without the rootfs."
 
+      - name: Compute rootfs cache-busting version
+        run: |
+          set -euo pipefail
+          if [ -f public/images/v86-k8s/fs.json ]; then
+            # Tie the fs.json URL's ?v= token to its content hash so every new
+            # rootfs busts the browser/CDN cache, but identical rebuilds don't.
+            echo "VITE_FS_VERSION=$(sha256sum public/images/v86-k8s/fs.json | cut -c1-12)" >> "$GITHUB_ENV"
+          fi
+
       - name: Build
         env:
           # Project Pages serve from /<repo>/. Override with the PAGES_BASE repo
