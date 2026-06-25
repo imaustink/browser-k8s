@@ -1,0 +1,39 @@
+# Builds the Alpine rootfs that runs the gutted Kubernetes control plane.
+#
+# Binaries (kube-apiserver, kubectl, kine) are fetched by fetch-binaries.sh
+# into build/bin/ first. The build
+# context is the repo's build/ directory.
+FROM alpine:3.19
+
+# Runtime deps: openssl for cert/key gen, openrc as a minimal init,
+# socat/netcat for readiness checks, bash for nicer interactive shell.
+RUN apk add --no-cache \
+    openssl \
+    openrc \
+    busybox-extras \
+    socat \
+    bash \
+    ca-certificates \
+    curl
+
+# Static control-plane binaries (fetched by fetch-binaries.sh).
+COPY bin/kube-apiserver          /usr/local/bin/kube-apiserver
+COPY bin/kube-controller-manager /usr/local/bin/kube-controller-manager
+COPY bin/kubectl                 /usr/local/bin/kubectl
+COPY bin/kine                    /usr/local/bin/kine
+
+# Boot script + an OpenRC service that launches it on tty boot.
+COPY guest-init.sh /usr/local/bin/guest-init.sh
+RUN chmod +x /usr/local/bin/* \
+ && mkdir -p /etc/kubernetes/pki /var/lib/kine
+
+# Convenience: kubectl autocompletion + KUBECONFIG for the login shell.
+RUN echo 'export KUBECONFIG=/etc/kubernetes/admin.conf' >> /etc/profile \
+ && echo 'export PATH=$PATH:/usr/local/bin'              >> /etc/profile \
+ && echo 'alias k=kubectl'                               >> /etc/profile
+
+# Launch the control plane from the boot script, then drop to a shell.
+RUN printf '#!/bin/sh\n/usr/local/bin/guest-init.sh &\nexec /bin/sh -l\n' > /etc/start-k8s \
+ && chmod +x /etc/start-k8s
+
+CMD ["/etc/start-k8s"]

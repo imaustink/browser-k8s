@@ -1,0 +1,28 @@
+#!/sbin/openrc-run
+# Auto-starts the browser-k8s control plane at boot. The actual orchestration
+# (PKI, kine, kube-apiserver, kube-controller-manager, kube-scheduler, kubelet)
+# lives in
+# guest-init.sh; we just launch it in the background and log to a file so the
+# autologin shell becomes usable immediately while the control plane comes up.
+name="browser-k8s control plane"
+description="kine + kube-apiserver + kube-controller-manager + kube-scheduler + kubelet"
+
+depend() {
+    need localmount
+    after modules hostname
+}
+
+start() {
+    ebegin "Starting browser-k8s control plane (logs: /var/log/k8s-boot.log)"
+    start-stop-daemon --start --background \
+        --make-pidfile --pidfile /run/k8s.pid \
+        --stdout /var/log/k8s-boot.log --stderr /var/log/k8s-boot.log \
+        --exec /usr/local/bin/guest-init.sh
+    eend $?
+}
+
+stop() {
+    ebegin "Stopping browser-k8s control plane"
+    start-stop-daemon --stop --pidfile /run/k8s.pid
+    eend $?
+}

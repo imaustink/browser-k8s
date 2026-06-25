@@ -1,0 +1,81 @@
+# Builds the Vite app and publishes it to GitHub Pages.
+#
+# The ~340 MB v86 rootfs under public/images/v86-k8s/ is gitignored and far too
+# heavy to rebuild in CI (it needs Docker, a 386 cross-toolchain, and the
+# gitignored 386 binaries). Instead, build it once locally and host the tarball:
+#
+#   1. cd build/v86-image && ./build-v86-image.sh   # produces public/images/v86-k8s/
+#   2. npm run package:rootfs                        # writes rootfs.tar
+#   3. Upload rootfs.tar as an asset on a GitHub Release (e.g. tag `rootfs`).
+#   4. In repo Settings → Secrets and variables → Actions → Variables, set
+#      ROOTFS_TARBALL_URL to that asset's download URL.
+#   5. Settings → Pages → Source: "GitHub Actions".
+#
+# This workflow then downloads + unpacks the tarball before `vite build`.
+
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one concurrent deployment; cancel in-progress runs for the same ref.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch v86 rootfs
+        if: ${{ vars.ROOTFS_TARBALL_URL != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p public/images
+          echo "Downloading rootfs tarball…"
+          curl -fSL "${{ vars.ROOTFS_TARBALL_URL }}" -o /tmp/rootfs.tar
+          # GNU tar auto-detects compression on extract.
+          tar -C public/images -xf /tmp/rootfs.tar
+          test -f public/images/v86-k8s/fs.json
+
+      - name: Warn if rootfs is missing
+        if: ${{ vars.ROOTFS_TARBALL_URL == '' }}
+        run: echo "::warning::ROOTFS_TARBALL_URL is not set — the site will deploy but the VM cannot boot without the rootfs."
+
+      - name: Build
+        env:
+          # Project Pages serve from /<repo>/. Override with the PAGES_BASE repo
+          # variable (e.g. "/" for a user/org page or a custom domain).
+          VITE_BASE: ${{ vars.PAGES_BASE || format('/{0}/', github.event.repository.name) }}
+        run: npm run build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>browser-k8s &mdash; nginx</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b1020; color: #e6e9ef;
+           display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    .card { text-align: center; padding: 2rem 3rem; border: 1px solid #232a44;
+            border-radius: 12px; background: #121831; }
+    h1 { margin: 0 0 .5rem; font-size: 1.6rem; }
+    code { background: #1c2444; padding: .15rem .4rem; border-radius: 6px; }
+    .muted { color: #98a2c0; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>It works! 🎉</h1>
+    <p>This page is served by a real <strong>nginx</strong> running in a Pod,</p>
+    <p>on a real <code>kubelet</code> + <code>containerd</code> node,</p>
+    <p>inside an emulated 386 CPU, inside your browser tab.</p>
+    <p class="muted">browser-k8s</p>
+  </div>
+</body>
+</html>

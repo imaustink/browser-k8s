@@ -1,0 +1,26 @@
+{
+  "name": "browser-k8s",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A Kubernetes control plane running inside a browser tab via v86 (x86 emulation) + a stripped kube-apiserver.",
+  "scripts": {
+    "setup": "node scripts/setup-assets.mjs",
+    "dev": "npm run setup && vite",
+    "build": "npm run setup && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "start": "node server/server.mjs",
+    "typecheck": "tsc --noEmit",
+    "package:rootfs": "tar -C public/images -cf rootfs.tar v86-k8s && echo 'Wrote rootfs.tar — upload it as a release asset and set the ROOTFS_TARBALL_URL repo variable.'",
+    "postinstall": "node scripts/setup-assets.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "v86": "^0.5.379",
+    "vite": "^5.4.8"
+  }
+}

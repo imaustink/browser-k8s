@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>browser-k8s — Kubernetes in a browser tab</title>
+    <!--
+      Re-serves responses with COOP/COEP headers so the page is cross-origin
+      isolated (and SharedArrayBuffer is available) even on static hosts like
+      GitHub Pages that can't send those headers. Must run before libv86.js.
+      No-op where the server already sends the headers (dev / server.mjs).
+    -->
+    <script src="/coi-serviceworker.js"></script>
+    <!--
+      libv86.js is copied into public/v86/ by scripts/setup-assets.mjs.
+      It is a classic script that defines the global `V86` constructor.
+    -->
+    <script src="/v86/libv86.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <span class="brand">browser-k8s</span>
+        <div class="toolbar">
+          <button id="btn-save" title="Snapshot the running VM and download it">Save snapshot</button>
+          <button id="btn-restore" title="Restore a previously saved snapshot">Restore</button>
+          <button id="btn-reset" title="Reboot the VM">Reset</button>
+        </div>
+        <span id="status" class="status">initializing…</span>
+      </header>
+      <div id="terminal"></div>
+    </div>
+    <input id="restore-file" type="file" accept=".bin,application/octet-stream" hidden />
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

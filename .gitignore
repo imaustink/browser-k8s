@@ -1,0 +1,31 @@
+node_modules/
+dist/
+
+# Generated v86 runtime assets (copied from node_modules by setup-assets.mjs)
+public/v86/
+
+# Guest images and snapshots are large build artifacts, not source
+public/images/*.iso
+public/images/*.img
+public/images/*.bin
+public/preboot.bin
+build/bin/
+build/rootfs/
+build/*.img
+build/*.tar
+
+# Local env
+.env.local
+.env.*.local
+
+# Editor / OS
+.DS_Store
+
+# v86 generated rootfs
+build/v86-image/bin/
+build/v86-image/guest-init.sh
+build/v86-image/images/
+public/images/v86-k8s/
+
+# Packaged rootfs for Pages deploys (see npm run package:rootfs)
+rootfs.tar
