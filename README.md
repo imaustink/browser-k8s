@@ -1,12 +1,17 @@
 # browser-k8s
 
-Run a real (but gutted) Kubernetes control plane **inside a browser tab**.
+Run a real Kubernetes control plane running **inside a browser window**.
 
-A user types `kubectl` into an in-page terminal. Those commands run inside an
-x86 Linux VM emulated by [v86](https://github.com/copy/v86), talking to a real
-`kube-apiserver` backed by SQLite (via [kine](https://github.com/k3s-io/kine))
-instead of etcd. A real `kubelet` + `containerd` run inside the VM, so pods
-actually execute containers on a genuine node.
+**▶ Try it live: https://imaustink.github.io/browser-k8s/**
+
+browser-k8s is a **training tool**: a self-contained, zero-setup sandbox for
+learning Kubernetes and practicing `kubectl`. A user types `kubectl` into an
+in-page terminal, and those commands run inside an x86 Linux VM emulated by
+[v86](https://github.com/copy/v86), talking to a real `kube-apiserver` backed by
+SQLite (via [kine](https://github.com/k3s-io/kine)) instead of etcd. A real
+`kubelet` + `containerd` run inside the VM, so pods actually execute containers
+on a genuine node. Because nothing is provisioned server-side, learners get a
+throwaway cluster they can break and reset freely.
 
 No server-side infrastructure. The whole cluster — control plane and a real
 container-running node — boots unattended inside a single browser tab. See
@@ -80,3 +85,16 @@ kubelet.
 
 Doesn't: `kubectl port-forward`. Resource limits are stored and visible; CPU CFS
 quota is disabled (the emulated kernel lacks `CONFIG_CFS_BANDWIDTH`).
+
+## Limitations
+
+The main constraint is **memory**. The whole cluster runs in the RAM v86
+allocates to the emulated machine, which lives inside a single browser tab. The
+control plane, kubelet, containerd, and every Pod all share that budget, so only
+a handful of small workloads fit before the VM runs out of memory. This makes
+browser-k8s great for learning and experimentation, but not for running large or
+memory-hungry workloads.
+
+It also only supports **32-bit 386 container images**. The emulated CPU is i686,
+so every binary and workload must be built for `GOARCH=386`/i386; standard amd64
+images won't run on the node.

@@ -35,3 +35,6 @@ rootfs.tar
 
 # Packaged build inputs for CI rootfs builds (see npm run package:build-inputs)
 build-inputs.tar.gz
+
+# Playwright test artifacts
+.playwright-mcp

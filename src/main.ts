@@ -4,14 +4,10 @@ import "@xterm/xterm/css/xterm.css";
 
 import "./style.css";
 import { loadConfig } from "./config";
-import { createEmulator, downloadBlob } from "./emulator";
+import { createEmulator } from "./emulator";
 import type { V86Instance } from "./v86";
 
 const statusEl = document.getElementById("status") as HTMLSpanElement;
-const saveBtn = document.getElementById("btn-save") as HTMLButtonElement;
-const restoreBtn = document.getElementById("btn-restore") as HTMLButtonElement;
-const resetBtn = document.getElementById("btn-reset") as HTMLButtonElement;
-const restoreInput = document.getElementById("restore-file") as HTMLInputElement;
 
 function setStatus(text: string): void {
   statusEl.textContent = text;
@@ -191,48 +187,7 @@ emulator.add_listener("download-error", (data) => {
 emulator.add_listener("emulator-ready", () => setStatus("booting…"));
 emulator.add_listener("emulator-started", () => {
   setStatus("running");
-  enableControls(true);
   term.focus();
 });
 
-// --- Toolbar actions ------------------------------------------------------
-
-function enableControls(enabled: boolean): void {
-  saveBtn.disabled = !enabled;
-  restoreBtn.disabled = !enabled;
-  resetBtn.disabled = !enabled;
-}
-enableControls(false);
-
-saveBtn.addEventListener("click", async () => {
-  setStatus("saving snapshot…");
-  try {
-    const state = await emulator.save_state();
-    downloadBlob(state, "preboot.bin");
-    setStatus("snapshot saved");
-  } catch (err) {
-    setStatus(`snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-});
-
-restoreBtn.addEventListener("click", () => restoreInput.click());
-restoreInput.addEventListener("change", async () => {
-  const file = restoreInput.files?.[0];
-  if (!file) return;
-  setStatus("restoring snapshot…");
-  try {
-    const buffer = await file.arrayBuffer();
-    await emulator.restore_state(buffer);
-    setStatus("snapshot restored");
-    term.focus();
-  } catch (err) {
-    setStatus(`restore failed: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    restoreInput.value = "";
-  }
-});
-
-resetBtn.addEventListener("click", () => {
-  emulator.restart();
-  setStatus("rebooting…");
-});
+//term.focus(

@@ -22,16 +22,11 @@
     <div id="app">
       <header id="topbar">
         <span class="brand">browser-k8s</span>
-        <div class="toolbar">
-          <button id="btn-save" title="Snapshot the running VM and download it">Save snapshot</button>
-          <button id="btn-restore" title="Restore a previously saved snapshot">Restore</button>
-          <button id="btn-reset" title="Reboot the VM">Reset</button>
-        </div>
         <span id="status" class="status">initializing…</span>
+        <a class="repo-link" href="https://github.com/imaustink/browser-k8s" target="_blank" rel="noopener">GitHub</a>
       </header>
       <div id="terminal"></div>
     </div>
-    <input id="restore-file" type="file" accept=".bin,application/octet-stream" hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
