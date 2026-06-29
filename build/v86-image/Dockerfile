@@ -39,6 +39,8 @@ COPY bin/kine                    /usr/local/bin/kine
 COPY bin/kubectl                 /usr/local/bin/kubectl
 COPY guest-init.sh               /usr/local/bin/guest-init.sh
 COPY files/k8s-ready             /usr/local/bin/k8s-ready
+COPY files/web-demo              /usr/local/bin/web-demo
+COPY files/web-deployment.yaml   /etc/kubernetes/demo/web-deployment.yaml
 COPY k8s.initd                   /etc/init.d/k8s
 RUN chmod +x /usr/local/bin/* /etc/init.d/k8s \
  && rc-update add k8s default

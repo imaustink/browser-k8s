@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>browser-k8s — Kubernetes in a browser tab</title>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-Y2PRZ5CB40"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'G-Y2PRZ5CB40');
+    </script>
     <!--
       Re-serves responses with COOP/COEP headers so the page is cross-origin
       isolated (and SharedArrayBuffer is available) even on static hosts like
@@ -26,6 +35,16 @@
         <a class="repo-link" href="https://github.com/imaustink/browser-k8s" target="_blank" rel="noopener">GitHub</a>
       </header>
       <div id="terminal"></div>
+      <div id="httppanel">
+        <form id="http-form">
+          <input id="http-url" type="text" spellcheck="false" value="http://10.244.0.2/"
+            placeholder="http://&lt;pod-ip&gt;/path" />
+          <button id="http-go" type="submit">Fetch</button>
+          <button id="http-cancel" type="button" disabled>Cancel</button>
+        </form>
+        <div id="http-status">Run a pod, then fetch its IP &mdash; e.g. http://10.244.0.2/</div>
+        <iframe id="http-frame" sandbox="allow-scripts allow-forms allow-popups" title="Pod response"></iframe>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
