@@ -203,25 +203,12 @@ emulator.add_listener("net0-send", (data) => guestNet.onFrame(data as Uint8Array
 // Handy for ad-hoc use from the devtools console: `await k8sNet.httpGet(url)`.
 (window as unknown as { k8sNet: GuestNetwork }).k8sNet = guestNet;
 
-const httpBtn = document.getElementById("btn-http") as HTMLButtonElement;
-const httpPanel = document.getElementById("httppanel") as HTMLDivElement;
 const httpForm = document.getElementById("http-form") as HTMLFormElement;
 const httpUrl = document.getElementById("http-url") as HTMLInputElement;
 const httpGo = document.getElementById("http-go") as HTMLButtonElement;
+const httpCancel = document.getElementById("http-cancel") as HTMLButtonElement;
 const httpStatus = document.getElementById("http-status") as HTMLDivElement;
 const httpFrame = document.getElementById("http-frame") as HTMLIFrameElement;
-
-httpBtn.addEventListener("click", () => {
-  httpPanel.hidden = !httpPanel.hidden;
-  if (!httpPanel.hidden) {
-    fitAddon.fit();
-    httpUrl.focus();
-    httpUrl.select();
-  } else {
-    fitAddon.fit();
-    term.focus();
-  }
-});
 
 function escapeHtml(text: string): string {
   return text
@@ -230,27 +217,74 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
-httpForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const url = httpUrl.value.trim();
+// Each poll run bumps this token; the in-flight loop compares against it and
+// bails the moment a newer run (or a cancel / URL edit) supersedes it, so only
+// one preview loop is ever live.
+let httpPollToken = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Reflect whether a poll loop is running in the button states: Fetch is disabled
+// while polling, Cancel only enabled while polling.
+function setPolling(active: boolean): void {
+  httpGo.disabled = active;
+  httpCancel.disabled = !active;
+}
+
+// Stop any in-flight poll loop (bumping the token makes the loop bail).
+function stopPolling(): void {
+  httpPollToken++;
+  setPolling(false);
+}
+
+async function startPolling(url: string): Promise<void> {
   if (!url) return;
-  httpGo.disabled = true;
-  httpStatus.textContent = `→ GET ${url}…`;
+  const token = ++httpPollToken;
+  setPolling(true);
   httpFrame.removeAttribute("srcdoc");
-  try {
-    const res = await guestNet.httpGet(url);
-    httpStatus.textContent = `HTTP ${res.status} ${res.statusText}`.trim();
-    const contentType = res.headers["content-type"] ?? "";
-    const looksHtml = contentType.includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
-    // srcdoc renders in an opaque-origin sandboxed frame (no allow-same-origin),
-    // so the Pod's page can't reach back into this document.
-    httpFrame.srcdoc = looksHtml
-      ? res.text
-      : `<pre style="margin:0;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word">${escapeHtml(res.text)}</pre>`;
-  } catch (err) {
-    httpStatus.textContent = `✗ ${err instanceof Error ? err.message : String(err)}`;
-    httpFrame.srcdoc = "";
-  } finally {
-    httpGo.disabled = false;
+  // Poll until the server answers (the Pod/Service may still be coming up), then
+  // render its response as soon as it's reachable — no manual retrying needed.
+  let attempt = 0;
+  while (token === httpPollToken) {
+    attempt++;
+    httpStatus.textContent =
+      attempt === 1 ? `→ GET ${url}…` : `waiting for ${url}… (attempt ${attempt})`;
+    try {
+      // Short per-attempt timeout so a not-yet-listening server retries quickly.
+      const res = await guestNet.httpGet(url, 5000);
+      if (token !== httpPollToken) return; // superseded while awaiting
+      httpStatus.textContent = `HTTP ${res.status} ${res.statusText}`.trim();
+      const contentType = res.headers["content-type"] ?? "";
+      const looksHtml = contentType.includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
+      // srcdoc renders in an opaque-origin sandboxed frame (no allow-same-origin),
+      // so the Pod's page can't reach back into this document.
+      httpFrame.srcdoc = looksHtml
+        ? res.text
+        : `<pre style="margin:0;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word">${escapeHtml(res.text)}</pre>`;
+      break;
+    } catch {
+      if (token !== httpPollToken) return; // superseded while awaiting
+      // Server not up yet (refused/timed out); wait briefly and try again.
+      await sleep(1000);
+    }
   }
+  if (token === httpPollToken) setPolling(false);
+}
+
+httpForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void startPolling(httpUrl.value.trim());
 });
+
+// Cancel button stops the active poll loop.
+httpCancel.addEventListener("click", () => {
+  stopPolling();
+  httpStatus.textContent = "Stopped.";
+});
+
+// Editing the URL cancels the running poll so it never keeps hitting a stale
+// target while the user is typing a new one; they re-run with Fetch / Enter.
+httpUrl.addEventListener("input", () => stopPolling());
+
+// Auto-start polling the default URL on page load so the preview appears as soon
+// as the server is reachable, with no manual click.
+void startPolling(httpUrl.value.trim());

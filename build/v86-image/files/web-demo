@@ -1,0 +1,22 @@
+#!/bin/sh
+# Quick smoke test: deploy the baked-in 386 nginx image as a Deployment and wait
+# for its Pod to come up, then show where it landed. The image is pre-imported at
+# boot (imagePullPolicy: Never), so this runs fully offline. Re-runnable: kubectl
+# apply is idempotent and the rollout wait is a no-op once the Pod is Ready.
+set -e
+
+export KUBECONFIG=/etc/kubernetes/admin.conf
+
+MANIFEST=/etc/kubernetes/demo/web-deployment.yaml
+
+echo "[web-demo] applying $MANIFEST"
+kubectl apply -f "$MANIFEST"
+
+echo "[web-demo] waiting for the deployment to become available"
+kubectl wait --for=condition=Available deployment/web --timeout=120s
+
+echo "[web-demo] pods:"
+kubectl get pods -l app=web -o wide
+
+POD_IP=$(kubectl get pod -l app=web -o 'jsonpath={.items[0].status.podIP}' 2>/dev/null || true)
+[ -n "$POD_IP" ] && echo "[web-demo] try: wget -qO- http://$POD_IP/"

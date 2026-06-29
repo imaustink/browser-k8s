@@ -76,6 +76,21 @@ page loads in seconds instead of cold-booting. Details and the two boot modes
 - **Restore** — load a previously saved snapshot.
 - **Reset** — reboot the VM.
 
+## Quick test
+
+Once the node is **Ready**, run `web-demo` in the VM's terminal for a one-command
+smoke test. It applies a baked-in nginx Deployment (the `web-deployment.yaml`
+manifest at `/etc/kubernetes/demo/`), waits for the Pod, and prints where it
+landed:
+
+```sh
+web-demo
+```
+
+Equivalent to applying `docker.io/browser-k8s/nginx:386` (`imagePullPolicy: Never`,
+so it runs fully offline), then `kubectl get pods -l app=web -o wide`. Hit the
+Pod with `wget -qO- http://<pod-ip>/`.
+
 ## What works / what doesn't
 
 Works: `kubectl apply/get/describe/delete/explain`, namespaces, RBAC,
@@ -98,3 +113,39 @@ memory-hungry workloads.
 It also only supports **32-bit 386 container images**. The emulated CPU is i686,
 so every binary and workload must be built for `GOARCH=386`/i386; standard amd64
 images won't run on the node.
+
+There is also **no container registry**. Nothing in the tab can reach the
+network, so the node cannot pull images. Every image is built ahead of time,
+packaged into the VM, and imported into containerd at boot. Pods must therefore
+set `imagePullPolicy: Never` and reference an image that was baked in — anything
+else fails with `ErrImageNeverPull`.
+
+## Adding an image to the VM
+
+Images are built as `linux/386` docker-archive tarballs, copied into the guest
+image, and imported into containerd on boot. To add a new one:
+
+1. **Build and save the tarball.** Add a step to
+   [build/v86-image/build-images.sh](build/v86-image/build-images.sh) that builds
+   (or pulls) your image for `linux/386` and runs
+   `docker save <ref> -o images/<name>-386.tar`. Keep it small — it competes for
+   the VM's limited RAM and disk.
+2. **Copy it into the rootfs.** Add a `COPY images/<name>-386.tar
+   /var/lib/browser-k8s-images/<name>-386.tar` line to
+   [build/v86-image/Dockerfile](build/v86-image/Dockerfile), and include
+   `<name>-386.tar` in the tarball loop in
+   [build/v86-image/build-v86-image.sh](build/v86-image/build-v86-image.sh). The
+   boot script imports every `*.tar` under `/var/lib/browser-k8s-images/`
+   automatically.
+3. **Normalise the ref (if needed).** If containerd keeps a short image name,
+   add a `ctr -n k8s.io images tag <short> docker.io/<ref> 2>/dev/null || true`
+   line next to the others in [build/guest-init.sh](build/guest-init.sh) so Pods
+   can reference the fully-qualified `docker.io/...` name.
+4. **Rebuild the guest image:** `cd build/v86-image && ./build-v86-image.sh`,
+   then reload the browser tab.
+5. **Use it in a Pod** with `imagePullPolicy: Never`:
+
+   ```yaml
+   image: docker.io/<ref>
+   imagePullPolicy: Never
+   ```
