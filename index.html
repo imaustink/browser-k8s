@@ -22,10 +22,22 @@
     <div id="app">
       <header id="topbar">
         <span class="brand">browser-k8s</span>
+        <div class="toolbar">
+          <button id="btn-http" title="Send an HTTP request to a Pod/Service IP from the browser">HTTP</button>
+        </div>
         <span id="status" class="status">initializing…</span>
         <a class="repo-link" href="https://github.com/imaustink/browser-k8s" target="_blank" rel="noopener">GitHub</a>
       </header>
       <div id="terminal"></div>
+      <div id="httppanel" hidden>
+        <form id="http-form">
+          <input id="http-url" type="text" spellcheck="false" value="http://10.244.0.2/"
+            placeholder="http://&lt;pod-ip&gt;/path" />
+          <button id="http-go" type="submit">Fetch</button>
+        </form>
+        <div id="http-status">Run a pod, then fetch its IP &mdash; e.g. http://10.244.0.2/</div>
+        <iframe id="http-frame" sandbox="allow-scripts allow-forms allow-popups" title="Pod response"></iframe>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

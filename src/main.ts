@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import { loadConfig } from "./config";
 import { createEmulator } from "./emulator";
+import { GuestNetwork } from "./net/guest-network";
 import type { V86Instance } from "./v86";
 
 const statusEl = document.getElementById("status") as HTMLSpanElement;
@@ -190,4 +191,66 @@ emulator.add_listener("emulator-started", () => {
   term.focus();
 });
 
-//term.focus(
+// --- HTTP forwarder (browser -> Pod via the guest NIC) --------------------
+// A virtual peer on the guest LAN (10.0.2.2) bridged to v86's emulated NIC:
+// the guest forwards our traffic to Pod IPs, so the browser can speak HTTP to
+// a Pod or NodePort-less Service directly.
+
+const guestNet = new GuestNetwork({
+  send: (frame) => emulator.bus.send("net0-receive", frame),
+});
+emulator.add_listener("net0-send", (data) => guestNet.onFrame(data as Uint8Array));
+// Handy for ad-hoc use from the devtools console: `await k8sNet.httpGet(url)`.
+(window as unknown as { k8sNet: GuestNetwork }).k8sNet = guestNet;
+
+const httpBtn = document.getElementById("btn-http") as HTMLButtonElement;
+const httpPanel = document.getElementById("httppanel") as HTMLDivElement;
+const httpForm = document.getElementById("http-form") as HTMLFormElement;
+const httpUrl = document.getElementById("http-url") as HTMLInputElement;
+const httpGo = document.getElementById("http-go") as HTMLButtonElement;
+const httpStatus = document.getElementById("http-status") as HTMLDivElement;
+const httpFrame = document.getElementById("http-frame") as HTMLIFrameElement;
+
+httpBtn.addEventListener("click", () => {
+  httpPanel.hidden = !httpPanel.hidden;
+  if (!httpPanel.hidden) {
+    fitAddon.fit();
+    httpUrl.focus();
+    httpUrl.select();
+  } else {
+    fitAddon.fit();
+    term.focus();
+  }
+});
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+httpForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const url = httpUrl.value.trim();
+  if (!url) return;
+  httpGo.disabled = true;
+  httpStatus.textContent = `→ GET ${url}…`;
+  httpFrame.removeAttribute("srcdoc");
+  try {
+    const res = await guestNet.httpGet(url);
+    httpStatus.textContent = `HTTP ${res.status} ${res.statusText}`.trim();
+    const contentType = res.headers["content-type"] ?? "";
+    const looksHtml = contentType.includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
+    // srcdoc renders in an opaque-origin sandboxed frame (no allow-same-origin),
+    // so the Pod's page can't reach back into this document.
+    httpFrame.srcdoc = looksHtml
+      ? res.text
+      : `<pre style="margin:0;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word">${escapeHtml(res.text)}</pre>`;
+  } catch (err) {
+    httpStatus.textContent = `✗ ${err instanceof Error ? err.message : String(err)}`;
+    httpFrame.srcdoc = "";
+  } finally {
+    httpGo.disabled = false;
+  }
+});

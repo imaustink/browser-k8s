@@ -204,6 +204,12 @@ if [ -x /usr/local/bin/kubelet ] && command -v containerd >/dev/null 2>&1; then
   ip addr add "$NODE_IP/24" dev eth0 2>/dev/null || ifconfig eth0 "$NODE_IP" netmask 255.255.255.0 2>/dev/null || true
   ip link set eth0 up 2>/dev/null || ifconfig eth0 up 2>/dev/null || true
 
+  # The browser hosts a virtual peer on this LAN (10.0.2.2) and reaches Pod IPs
+  # by routing through this node, so host->Pod packets must be forwarded. Pods
+  # reply via their cni0 gateway back out eth0; no NAT is needed since the host
+  # peer's address is directly reachable. Best-effort on locked-down hosts.
+  echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || sysctl -w net.ipv4.ip_forward=1 2>/dev/null || true
+
   echo "[boot] starting containerd"
   containerd --config /etc/containerd/config.toml >/var/log/containerd.log 2>&1 &
   i=0; while [ ! -S /run/containerd/containerd.sock ]; do
