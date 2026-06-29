@@ -2,7 +2,7 @@
 
 Run a real Kubernetes control plane running **inside a browser window**.
 
-**▶ Try it live: https://imaustink.github.io/browser-k8s/**
+**▶ Try it live: <a href="https://imaustink.github.io/browser-k8s/" target="_blank">https://imaustink.github.io/browser-k8s/</a>**
 
 browser-k8s is a **training tool**: a self-contained, zero-setup sandbox for
 learning Kubernetes and practicing `kubectl`. A user types `kubectl` into an
