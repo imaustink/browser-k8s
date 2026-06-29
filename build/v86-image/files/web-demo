@@ -12,11 +12,26 @@ MANIFEST=/etc/kubernetes/demo/web-deployment.yaml
 echo "[web-demo] applying $MANIFEST"
 kubectl apply -f "$MANIFEST"
 
+# Wait for the rollout, but never let a timeout abort the script (set -e): on
+# emulated 386 the first container create is slow, and even if it doesn't finish
+# in time we still want to print the pod's current state so the log shows the
+# outcome instead of cutting off at this line. The `if` keeps set -e from firing.
 echo "[web-demo] waiting for the deployment to become available"
-kubectl wait --for=condition=Available deployment/web --timeout=120s
+if kubectl wait --for=condition=Available deployment/web --timeout=180s; then
+  echo "[web-demo] deployment is available"
+else
+  echo "[web-demo] WARN: deployment not Available yet; current state below"
+fi
 
 echo "[web-demo] pods:"
 kubectl get pods -l app=web -o wide
 
 POD_IP=$(kubectl get pod -l app=web -o 'jsonpath={.items[0].status.podIP}' 2>/dev/null || true)
-[ -n "$POD_IP" ] && echo "[web-demo] try: wget -qO- http://$POD_IP/"
+if [ -n "$POD_IP" ]; then
+  echo "[web-demo] try: wget -qO- http://$POD_IP/"
+else
+  # No Pod IP yet: surface the most recent Pod events so the log explains why
+  # (image not imported, scheduling, container create still in progress, ...).
+  echo "[web-demo] no Pod IP yet; recent events:"
+  kubectl describe pod -l app=web 2>/dev/null | sed -n '/Events:/,$p' || true
+fi
