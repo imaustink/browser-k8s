@@ -8,13 +8,28 @@ set -e
 export KUBECONFIG=/etc/kubernetes/admin.conf
 SENTINEL=/run/k8s-ready
 LOG=/var/log/k8s-boot.log
+WEB_DEMO_LOG=/var/log/web-demo.log
 NODE="${NODE_NAME:-browser-node}"
+
+# Print the node list followed by the auto-deployed web demo's output (captured
+# by guest-init.sh). On the fast path the live boot-log tail is skipped, so this
+# is the only place the user sees the demo's pod list / access hint.
+show_status() {
+  kubectl get nodes
+  if [ -s "$WEB_DEMO_LOG" ]; then
+    echo
+    echo "web-demo:"
+    echo "-------------------------------------------------------------------"
+    cat "$WEB_DEMO_LOG"
+  fi
+}
 
 # Fast path: guest-init.sh drops the sentinel the moment the node is Ready and
 # the default namespace exists.
 if [ -e "$SENTINEL" ]; then
   echo "browser-k8s is ready."
-  exec kubectl get nodes
+  show_status
+  exit 0
 fi
 
 echo "Waiting for browser-k8s to become ready. Boot log follows:"
@@ -52,4 +67,4 @@ cleanup
 trap - INT TERM
 echo "-------------------------------------------------------------------"
 echo "browser-k8s is ready."
-exec kubectl get nodes
+show_status

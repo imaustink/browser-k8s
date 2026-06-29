@@ -12,6 +12,7 @@ PKI=/etc/kubernetes/pki
 KUBECONFIG_FILE=/etc/kubernetes/admin.conf
 TOKEN_FILE=/etc/kubernetes/token.csv
 READY_SENTINEL=/run/k8s-ready
+WEB_DEMO_LOG=/var/log/web-demo.log
 export KUBECONFIG="$KUBECONFIG_FILE"
 
 # Clear any stale readiness sentinel from a previous boot. guest-init drops this
@@ -293,9 +294,12 @@ echo ""
 # script is idempotent (kubectl apply + rollout wait) and best-effort: any
 # failure is non-fatal so the user still drops to a usable shell. Guarded by -x
 # so the amd64 Docker path (which doesn't ship /usr/local/bin/web-demo) skips it.
+# Output is tee'd to WEB_DEMO_LOG (in addition to this boot log) so `k8s-ready`
+# can replay it on its fast path, where the live boot-log tail is skipped and the
+# user would otherwise never see the demo's pod list / access hint.
 if [ -x /usr/local/bin/web-demo ]; then
   echo "[boot] running web-demo"
-  /usr/local/bin/web-demo || echo "[boot] WARN: web-demo failed, continuing"
+  /usr/local/bin/web-demo 2>&1 | tee "$WEB_DEMO_LOG" || true
 fi
 
 # Signal readiness to the user's interactive shell: drop the sentinel file that
