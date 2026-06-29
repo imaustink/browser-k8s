@@ -1,22 +1,34 @@
 # browser-k8s
 
-Run a real Kubernetes control plane running **inside a browser window**.
+Run a real Kubernetes control plane **entirely inside a browser tab** — with no
+server behind it.
+
+> **This is not a web terminal connected to a remote Kubernetes cluster.** There
+> is no backend API, no remote node, and nothing your `kubectl` commands talk to
+> over the network. The only thing served is **static files** (GitHub Pages on
+> the live demo). The whole cluster runs client-side in an emulated x86 VM in
+> your tab — reload the page and it's gone.
+
+![Nginx Demo](./img/nginx-demo.png)
 
 **▶ Try it live: <a href="https://imaustink.github.io/browser-k8s/" target="_blank">https://imaustink.github.io/browser-k8s/</a>**
 
 browser-k8s is a **training tool**: a self-contained, zero-setup sandbox for
 learning Kubernetes and practicing `kubectl`. A user types `kubectl` into an
 in-page terminal, and those commands run inside an x86 Linux VM emulated by
-[v86](https://github.com/copy/v86), talking to a real `kube-apiserver` backed by
-SQLite (via [kine](https://github.com/k3s-io/kine)) instead of etcd. A real
-`kubelet` + `containerd` run inside the VM, so pods actually execute containers
-on a genuine node. Because nothing is provisioned server-side, learners get a
-throwaway cluster they can break and reset freely.
+[v86](https://github.com/copy/v86), talking to a real `kube-apiserver` **that
+runs in the tab** — not a remote server — backed by SQLite (via
+[kine](https://github.com/k3s-io/kine)) instead of etcd. A real `kubelet` +
+`containerd` run inside the VM, so pods actually execute containers on a genuine
+node. Nothing is provisioned server-side and no request ever leaves the browser,
+so learners get a throwaway cluster they can break and reset freely.
 
-No server-side infrastructure. The whole cluster — control plane and a real
-container-running node — boots unattended inside a single browser tab. See
-[plan.md](plan.md) for the original design and [docs/how-it-works.md](docs/how-it-works.md)
-for the architecture.
+**There is no server-side infrastructure of any kind.** Hosting the app is just
+static file serving — the live demo is plain GitHub Pages, and locally it's a
+tiny static server that only adds the COOP/COEP headers v86 needs. The whole
+cluster — control plane and a real container-running node — boots unattended
+inside a single browser tab. See [plan.md](plan.md) for the original design and
+[docs/how-it-works.md](docs/how-it-works.md) for the architecture.
 
 ## Repository layout
 
