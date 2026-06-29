@@ -288,6 +288,16 @@ echo "  Try: kubectl get nodes"
 echo "==================================================================="
 echo ""
 
+# Auto-deploy the baked-in web demo now that the node is Ready, so the cluster
+# comes up with a running workload instead of an empty default namespace. The
+# script is idempotent (kubectl apply + rollout wait) and best-effort: any
+# failure is non-fatal so the user still drops to a usable shell. Guarded by -x
+# so the amd64 Docker path (which doesn't ship /usr/local/bin/web-demo) skips it.
+if [ -x /usr/local/bin/web-demo ]; then
+  echo "[boot] running web-demo"
+  /usr/local/bin/web-demo || echo "[boot] WARN: web-demo failed, continuing"
+fi
+
 # Signal readiness to the user's interactive shell: drop the sentinel file that
 # `k8s-ready` (auto-run from the login profile) is polling for, so its live
 # "waiting..." line resolves and it prints `kubectl get nodes`.
