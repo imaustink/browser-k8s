@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><title>unkernel k3s spike</title><pre id="o"></pre>
+<script type="module">
+import { createKernel, loadKernelModule, wispBackend, checkSupport, moduleIsMemory64 } from "/node_modules/unkernel/dist/web.mjs";
+const q = new URLSearchParams(location.search);
+const T0 = performance.now(), t = () => ((performance.now() - T0) / 1000).toFixed(1);
+const out = (m) => { console.log(`[spike ${t()}s] ${m}`); document.getElementById("o").textContent += m + "\n"; };
+window.spike = { out };
+// 1. memory probes (no kernel)
+function probe(gib, i64, shared) {
+  const pages = gib * 16384;
+  try { const d = i64 ? { initial: BigInt(pages), maximum: BigInt(pages), address: "i64", shared } : { initial: pages, maximum: pages, shared };
+    const m = new WebAssembly.Memory(d); const ok = m.buffer.byteLength; return `ok (${ok / 2**30} GiB)`; } catch (e) { return "FAIL " + e.message; }
+}
+for (const [g, i64] of [[4, false], [4, true], [8, true], [12, true], [16, true], [17, true]]) out(`probe shared ${i64 ? "memory64" : "memory32"} ${g} GiB: ${probe(g, i64, true)}`);
+out(`checkSupport: ${JSON.stringify(await checkSupport())}`);
+out(`crossOriginIsolated=${crossOriginIsolated} deviceMemory=${navigator.deviceMemory}`);
+if (q.get("boot") === "0") { out("DONE"); throw 0; }
+// 2. boot
+const MEM = Number(q.get("mem") ?? 4096), CPUS = Number(q.get("cpus") ?? 2);
+const kurl = q.get("kernel") ?? "/node_modules/unkernel/dist/unkernel.wasm";
+const kernel = await loadKernelModule(kurl, q.get("kernel") ? {} : { smp: CPUS > 1 });
+out(`kernel ${kurl} memory64=${moduleIsMemory64(kernel)}`);
+const extra = {};
+if (q.get("kernel")) { const { bundledBoot } = await import("/node_modules/unkernel/dist/web.mjs"); const b = bundledBoot(await loadKernelModule("/node_modules/unkernel/dist/unkernel.wasm")); extra.initrd = b.initrd; extra.cmdline = b.cmdline; }
+const vm = await createKernel({ kernel, ...extra, distro: "/debian.erofs", cpus: CPUS, memoryMiB: MEM, memoryFallbackMiB: [], worker: true,
+  net: { kind: "net", backend: { kind: "wisp", servers: `ws://${location.host}/wisp/` } }, log: (m) => { if (!m.startsWith("[net]")) out(m); },
+  onProgress: (p) => { if (p.stage === "memory") out("memory " + JSON.stringify(p)); } });
+out(`booted cpus=${vm.stats().cpus} mem=${vm.memoryMiB} memory64=${vm.memory64}`);
+window.vm = vm;
+window.sh = async (cmd) => { const r = await vm.exec("sh", ["-c", cmd], { user: "root", maxBuffer: 64 << 20 }); return { code: r.exitCode, out: (r.stdout + r.stderr).trimEnd() }; };
+out("READY");
+</script>

@@ -1,0 +1,32 @@
+[   0.6s] $ ip -4 route; ls -la /mnt/airgap
+default via 10.0.2.2 dev eth0 
+10.0.2.0/24 dev eth0 proto kernel scope link src 10.0.2.15 
+total 275890
+drwxr-xr-x 5 user user       160 Dec 10 04:34 .
+drwxr-xr-x 1 root root        60 Dec 10 04:34 ..
+-rw-r--r-- 1 user user  73990306 Dec 10 04:34 k3s
+-rw-r--r-- 1 user user 179475963 Dec 10 04:33 k3s-airgap-images-arm64.tar.zst
+-rw-r--r-- 1 user user  29043712 Dec 10 04:34 nginx-alpine.tar
+[   1.0s] $ install -m 755 /mnt/airgap/k3s /usr/local/bin/k3s && mkdir -p /var/lib/rancher/k3s && mount -t tmpfs -o mode=7
+total 203636
+drwxr-xr-x 2 root root        80 Dec 10 04:34 .
+drwxr-xr-x 3 root root        60 Dec 10 04:34 ..
+-rw-r--r-- 1 root root 179475963 Dec 10 04:34 k3s-airgap-images-arm64.tar.zst
+-rw-r--r-- 1 root root  29043712 Dec 10 04:34 nginx-alpine.tar
+[   1.0s] $ setsid -f sh -c 'exec /usr/local/bin/k3s server --write-kubeconfig-mode 644 --node-name unkernel --disable tra
+
+[  29.1s] node Ready: ok after 28 s
+[  43.4s] coredns: ok after 14 s
+[  44.4s] $ printf '%s\n' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata: { name: web, labels: { app: web } }' 'spec:'
+deployment.apps/web created
+[  47.4s] web rollout: ok after 3 s
+[  49.0s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pods -A; IP=$(/var/li
+NAMESPACE     NAME                       READY   STATUS    RESTARTS   AGE
+default       web-b544b4cd-hvs4q         1/1     Running   0          4s
+kube-system   coredns-577d995dff-pf8b9   1/1     Running   0          12s
+<title>Welcome to nginx!</title>
+               total        used        free      shared  buff/cache   available
+Mem:            4005        1350        2354         872        1204        2655
+Swap:              0           0           0
+[  49.0s] AIRGAP OK
+[  49.0s] egress attempts: 0 []

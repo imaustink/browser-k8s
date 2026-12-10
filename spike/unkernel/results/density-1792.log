@@ -1,0 +1,12 @@
+[   52s] MEM=1792 k3s up; 536+1 used+shared / 1740 total, avail 1204
+[   83s] replicas=10 ready=true 594+2 used+shared / 1740 total, avail 1145
+[   96s] replicas=20 ready=true 663+4 used+shared / 1740 total, avail 1076
+[  111s] replicas=30 ready=true 774+5 used+shared / 1740 total, avail 965
+[  125s] replicas=40 ready=true 838+6 used+shared / 1740 total, avail 901
+[  139s] replicas=50 ready=true 951+7 used+shared / 1740 total, avail 788
+[  154s] replicas=60 ready=true 1059+8 used+shared / 1740 total, avail 680
+[  171s] replicas=70 ready=true 1146+9 used+shared / 1740 total, avail 594
+[  191s] replicas=80 ready=true 1263+10 used+shared / 1740 total, avail 477
+[  213s] replicas=90 ready=true 1344+11 used+shared / 1740 total, avail 396
+[  234s] replicas=100 ready=true 1449+13 used+shared / 1740 total, avail 291
+[  234s] RESULT MEM=1792: 100 nginx pods ready

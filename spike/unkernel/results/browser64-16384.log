@@ -1,0 +1,53 @@
+[spike 0.0s] probe shared memory32 4 GiB: ok (4 GiB)
+[spike 0.0s] probe shared memory64 4 GiB: ok (4 GiB)
+[spike 0.0s] probe shared memory64 8 GiB: ok (8 GiB)
+[spike 0.0s] probe shared memory64 12 GiB: ok (12 GiB)
+[spike 0.0s] probe shared memory64 16 GiB: ok (16 GiB)
+[spike 0.0s] probe shared memory64 17 GiB: FAIL WebAssembly.Memory(): Property 'initial': value 278528 is above the upper bound 262144
+[spike 0.0s] checkSupport: {"ok":true,"wasm":true,"bigint":true,"jspi":true,"memory64":true,"problems":[]}
+[spike 0.0s] crossOriginIsolated=true deviceMemory=32
+[spike 0.0s] kernel /web/vmlinux-smp.wasm memory64=true
+[spike 0.1s] memory {"stage":"memory","mib":16384,"requestedMiB":16384,"failures":[],"memory64":true}
+[spike 0.1s] booted cpus=2 mem=16384 memory64=true
+[spike 0.1s] READY
+[   0.7s] booted 14845 MiB chrome RSS
+[   0.9s] $ nproc; free -m; cat /sys/fs/cgroup/cgroup.controllers
+2
+               total        used        free      shared  buff/cache   available
+Mem:           16083          77       16048           1          13       16006
+Swap:              0           0           0
+cpuset cpu memory pids
+[   5.7s] $ cd /tmp && curl -fsSL -o k3s 'https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s-arm64' && ech
+k3s: OK
+[   5.7s] k3s download+install 5 s
+[   5.7s] $ mkdir -p /var/lib/rancher/k3s && mount -t tmpfs -o mode=755 kw-k3s /var/lib/rancher/k3s
+
+[   5.7s] $ setsid -f sh -c 'exec /usr/local/bin/k3s server --write-kubeconfig-mode 644 --node-name unkernel --disable tra
+
+[  33.2s] node Ready: ok after 27 s 15994 MiB chrome RSS
+[  33.2s] k3s server -> Ready 28 s
+[  50.7s] coredns: ok after 17 s 16250 MiB chrome RSS
+[  51.9s] $ printf '%s
+' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata: { name: web, labels: { app: web } }' 'spec:' 
+deployment.apps/web created
+[  57.5s] web rollout: ok after 6 s 16320 MiB chrome RSS
+[  57.5s] demo apply -> running 6 s
+[  60.2s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pods -A -o wide; IP=$
+NAMESPACE     NAME                       READY   STATUS    RESTARTS   AGE   IP          NODE       NOMINATED NODE   READINESS GATES
+default       web-6c978fcdf4-k7vzg       1/1     Running   0          7s    10.42.0.3   unkernel   <none>           <none>
+kube-system   coredns-577d995dff-gvjhl   1/1     Running   0          19s   10.42.0.2   unkernel   <none>           <none>
+<title>Welcome to nginx!</title>
+aarch64
+               total        used        free      shared  buff/cache   available
+Mem:           16083        1012       15087         521         584       15070
+Swap:              0           0           0
+[  81.5s] $ mkdir -p /mnt/fill && mount -t tmpfs -o size=13064m fill /mnt/fill && dd if=/dev/urandom of=/mnt/fill/a bs=1M 
+               total        used        free      shared  buff/cache   available
+Mem:           16083       14009        2075       13521       13615        2074
+Swap:              0           0           0
+NAME       STATUS   ROLES           AGE   VERSION
+unkernel   Ready    control-plane   51s   v1.37.2+k3s1
+[  81.5s] after fill 13000 MiB 28513 MiB chrome RSS
+[  82.4s] $ IP=$(/var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pod -l app=web -
+200
+[  82.4s] BROWSER SPIKE OK

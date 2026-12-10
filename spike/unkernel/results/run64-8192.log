@@ -1,0 +1,75 @@
+[   0.0s] kernel ./vmlinux-smp.wasm memory64=true
+[   0.1s] created data disk ./data-8192.img
+[   0.1s] progress {"stage":"memory","mib":8192,"requestedMiB":8192,"failures":[],"memory64":true}
+[   0.1s] booted; stats {"cpus":2,"memoryMiB":8192,"memory64":true} 297 MiB host RSS
+[   0.7s] $ uname -a; nproc; free -m; cat /sys/fs/cgroup/cgroup.controllers
+Linux unkernel 7.3.8+ #3c60c9d1b216 SMP Tue Dec  8 00:03:03 UTC 2026 aarch64 GNU/Linux
+2
+               total        used        free      shared  buff/cache   available
+Mem:            8031          55        7996           1          14        7975
+Swap:              0           0           0
+cpuset cpu memory pids
+[   2.9s] $ [ -x /usr/local/bin/k3s ] || { cd /tmp && curl -fsSL -o k3s 'https://github.com/k3s-io/k3s/releases/download/v1.37.2%...
+k3s: OK
+-rwxr-xr-x 1 root root 73990306 Dec 10 04:58 /usr/local/bin/k3s
+[   2.9s] $ mkdir -p /var/lib/rancher /data/distros/debian/k3s; [ -e /var/lib/rancher/k3s ] || ln -sfn /data/distros/debian/k3s /...
+
+[   2.9s] $ setsid -f sh -c 'exec /usr/local/bin/k3s server --write-kubeconfig-mode 644 --node-name unkernel --disable traefik,se...
+
+[  36.5s] node Ready: ok after 34 s 1325 MiB host RSS
+[  36.5s] k3s server -> node Ready: 34 s
+[  56.3s] coredns available: ok after 20 s 1494 MiB host RSS
+[  58.0s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes -o wide; /var/lib/ranc...
+NAME       STATUS   ROLES           AGE   VERSION        INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION   CONTAINER-RUNTIME
+unkernel   Ready    control-plane   25s   v1.37.2+k3s1   10.0.2.15     <none>        Debian GNU/Linux 13 (trixie)   7.3.8+ (arm64)   containerd://2.3.7-k3s1
+NAMESPACE     NAME                       READY   STATUS    RESTARTS   AGE
+kube-system   coredns-577d995dff-r77gr   1/1     Running   0          17s
+[  59.3s] $ cat > /tmp/web.yaml <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, labels: { app: web } }
+spec:
+...
+deployment.apps/web created
+[  69.4s] web rollout: ok after 10 s 1610 MiB host RSS
+[  69.4s] demo apply -> running: 10 s
+[  70.3s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pods -l app=web -o wide
+NAME                   READY   STATUS    RESTARTS   AGE   IP          NODE       NOMINATED NODE   READINESS GATES
+web-6c978fcdf4-cbccv   1/1     Running   0          11s   10.42.0.3   unkernel   <none>           <none>
+[  71.2s] $ IP=$(/var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pod -l app=web -o jsonp...
+<!DOCTYPE html>
+<html>
+<head>
+<title>Welcome to nginx!</title>
+<style>
+[  73.3s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml logs deploy/web | tail -3; /var/...
+2026/12/10 04:59:41 [notice] 1#1: start worker process 20
+2026/12/10 04:59:41 [notice] 1#1: start worker process 21
+10.42.0.1 - - [10/Dec/2026:04:59:46 +0000] "GET / HTTP/1.1" 200 896 "-" "Wget/1.25.0" "-"
+aarch64
+[  73.3s] $ free -m; ps -eo rss,comm --sort=-rss | head -8
+               total        used        free      shared  buff/cache   available
+Mem:            8031         472        7004           1         614        7558
+Swap:              0           0           0
+  RSS COMMAND
+443884 k3s-server
+182116 containerd
+56260 coredns
+17240 containerd-shim
+16988 containerd-shim
+ 6064 nginx
+ 3732 bash
+[  73.3s] after demo 1660 MiB host RSS
+[  83.9s] $ mkdir -p /mnt/fill && mount -t tmpfs -o size=6064m fill /mnt/fill && dd if=/dev/urandom of=/mnt/fill/a bs=1M count=60...
+               total        used        free      shared  buff/cache   available
+Mem:            8031        6448        1019        6001        6630        1583
+Swap:              0           0           0
+NAME       STATUS   ROLES           AGE   VERSION
+unkernel   Ready    control-plane   52s   v1.37.2+k3s1
+[  83.9s] after filling 6000 MiB 7646 MiB host RSS
+[  85.6s] $ /var/lib/rancher/k3s/data/current/bin/kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pods -A | head -5; IP=$(/var...
+NAMESPACE     NAME                       READY   STATUS    RESTARTS   AGE
+default       web-6c978fcdf4-cbccv       1/1     Running   0          25s
+kube-system   coredns-577d995dff-r77gr   1/1     Running   0          43s
+200
+[  85.6s] SPIKE OK
