@@ -1,0 +1,75 @@
+#!/bin/sh
+# Starts the cluster. The page runs this once per boot, as root, right after
+# the guest comes up (src/k8s.ts). It lives on the k8s disk (mounted read-only
+# at /mnt/k8s) together with k3s and the offline images, and returns at once:
+# the work happens in the background, logged to /var/log/k8s-boot.log.
+#
+#   1. links k3s (and kubectl/crictl/ctr, which are k3s itself) into PATH
+#   2. puts k3s's data dir on a tmpfs: the cluster lives in RAM and is gone
+#      on reload, like every other change to the guest
+#   3. points k3s at the offline images, which it imports at start
+#   4. starts `k3s server` (single node: control plane + kubelet + containerd)
+#   5. waits for the node, deploys the nginx demo, and drops /run/k8s-ready
+set -eu
+DISK=/mnt/k8s
+DATA=/var/lib/rancher/k3s
+LOG=/var/log/k8s-boot.log
+NODE=browser-node
+
+hostname "$NODE" 2>/dev/null || true
+echo "$NODE" > /etc/hostname
+grep -q " $NODE\$" /etc/hosts || echo "127.0.1.1 $NODE" >> /etc/hosts
+
+ln -sf "$DISK/k3s" /usr/local/bin/k3s
+for c in kubectl crictl ctr; do ln -sf k3s /usr/local/bin/$c; done
+install -m 755 "$DISK/bin/k8s-ready" /usr/local/bin/k8s-ready
+install -m 755 "$DISK/bin/web-demo" /usr/local/bin/web-demo
+mkdir -p /etc/kubernetes/demo && cp "$DISK/manifests/"*.yaml /etc/kubernetes/demo/
+install -m 644 "$DISK/profile.sh" /etc/profile.d/k8s.sh
+# Debian's root .bashrc does not read /etc/profile.d for non-login shells.
+grep -q k8s.sh /root/.bashrc 2>/dev/null || echo '. /etc/profile.d/k8s.sh' >> /root/.bashrc
+
+# The page gives the guest no network (nothing leaves the tab), so there is no
+# interface but lo. k3s needs a default route to pick the node's address, so
+# give it a dummy interface with the address unkernel's NIC would have had.
+if ! ip route show default | grep -q .; then
+	ip link add k8s0 type dummy
+	ip addr add 10.0.2.15/24 dev k8s0
+	ip link set k8s0 up
+	ip route add default via 10.0.2.2 dev k8s0
+fi
+
+rm -f /run/k8s-ready /run/k8s-failed
+mkdir -p "$DATA"
+mountpoint -q "$DATA" || mount -t tmpfs -o mode=755,size=75% k3s "$DATA"
+mkdir -p "$DATA/agent/images"
+for f in "$DISK"/images/*.tar; do ln -sf "$f" "$DATA/agent/images/"; done
+
+# Everything below runs in the background so the page's exec() returns.
+setsid -f sh -c '
+	exec >>'"$LOG"' 2>&1 </dev/null
+	echo "[boot] starting k3s $(k3s --version | head -n 1)"
+	k3s server \
+		--node-name '"$NODE"' \
+		--write-kubeconfig-mode 644 \
+		--disable traefik,servicelb,metrics-server,local-storage,gateway-api-crd \
+		--kubelet-arg=image-gc-high-threshold=100 \
+		>>/var/log/k3s.log 2>&1 &
+	K3S=$!
+	export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+	until kubectl get node '"$NODE"' -o "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}" 2>/dev/null | grep -qx True; do
+		if ! kill -0 $K3S 2>/dev/null; then
+			echo "[boot] k3s exited; the end of /var/log/k3s.log:"
+			tail -n 5 /var/log/k3s.log
+			: > /run/k8s-failed
+			exit 1
+		fi
+		sleep 2
+	done
+	echo "[boot] node is Ready"
+	until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
+	echo "[boot] running web-demo"
+	web-demo 2>&1 | tee /var/log/web-demo.log
+	: > /run/k8s-ready
+	echo "[boot] ready"
+'

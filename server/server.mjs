@@ -1,12 +1,15 @@
 // Minimal zero-dependency static file server for the production build.
 //
-// The only thing that makes this different from any other static server is
-// that it sends the COOP/COEP headers v86 needs for SharedArrayBuffer.
+// Two things make it different from the simplest static server: it sends the
+// COOP/COEP headers that make the page cross-origin isolated (the guest's CPUs
+// share memory across workers), and it answers HTTP Range requests, because
+// the guest reads its disk images (images/*.erofs, images/*.ext4) in ranges.
 //
 // Usage: npm run build && npm start
 
+import { createReadStream } from "node:fs";
 import { createServer } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,9 +23,6 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
-  ".bin": "application/octet-stream",
-  ".iso": "application/octet-stream",
-  ".img": "application/octet-stream",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
@@ -53,9 +53,29 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    const body = await readFile(filePath);
-    res.writeHead(200, { "Content-Type": MIME[extname(filePath)] ?? "application/octet-stream" });
-    res.end(body);
+    const headers = {
+      "Content-Type": MIME[extname(filePath)] ?? "application/octet-stream",
+      "Accept-Ranges": "bytes",
+      "Last-Modified": info.mtime.toUTCString(),
+      ETag: `"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`,
+    };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+    if (range && (range[1] || range[2])) {
+      // bytes=a-b, bytes=a- or bytes=-n (the last n bytes).
+      let start = range[1] ? Number(range[1]) : Math.max(0, info.size - Number(range[2]));
+      let end = range[1] && range[2] ? Math.min(Number(range[2]), info.size - 1) : info.size - 1;
+      if (start > end || start >= info.size) {
+        res.writeHead(416, { "Content-Range": `bytes */${info.size}` }).end();
+        return;
+      }
+      res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${info.size}`, "Content-Length": end - start + 1 });
+      if (req.method === "HEAD") res.end();
+      else createReadStream(filePath, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { ...headers, "Content-Length": info.size });
+    if (req.method === "HEAD") res.end();
+    else createReadStream(filePath).pipe(res);
   } catch (err) {
     res.writeHead(500).end(`Server error: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -63,5 +83,5 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, () => {
   console.log(`browser-k8s serving ${root} on http://localhost:${port}`);
-  console.log("COOP/COEP headers enabled (cross-origin isolated).");
+  console.log("COOP/COEP headers enabled (cross-origin isolated); Range requests supported.");
 });

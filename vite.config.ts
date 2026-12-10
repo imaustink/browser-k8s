@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 
-// v86 requires SharedArrayBuffer, which is only available in a
-// cross-origin isolated context. These headers enable that both in the
-// dev server and the `vite preview` server.
+// The guest's CPUs run in workers on a SharedArrayBuffer, which is only
+// available in a cross-origin isolated context. These headers enable that in
+// the dev server and the `vite preview` server.
 const crossOriginIsolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -19,10 +19,10 @@ export default defineConfig({
   preview: {
     headers: crossOriginIsolation,
   },
-  // v86 is loaded as a classic script (public/v86/libv86.js) and used via the
-  // global `V86`, so it must not be pulled into the module graph.
+  // unkernel loads its kernel and inline workers relative to its own module;
+  // pre-bundling would move it away from them (unkernel's docs say so too).
   optimizeDeps: {
-    exclude: ["v86"],
+    exclude: ["unkernel"],
   },
   build: {
     target: "es2022",

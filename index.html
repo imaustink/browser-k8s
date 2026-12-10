@@ -16,16 +16,11 @@
     </script>
     <!--
       Re-serves responses with COOP/COEP headers so the page is cross-origin
-      isolated (and SharedArrayBuffer is available) even on static hosts like
-      GitHub Pages that can't send those headers. Must run before libv86.js.
+      isolated (and SharedArrayBuffer is available for the guest's CPUs) even
+      on static hosts like GitHub Pages that can't send those headers.
       No-op where the server already sends the headers (dev / server.mjs).
     -->
     <script src="/coi-serviceworker.js"></script>
-    <!--
-      libv86.js is copied into public/v86/ by scripts/setup-assets.mjs.
-      It is a classic script that defines the global `V86` constructor.
-    -->
-    <script src="/v86/libv86.js"></script>
   </head>
   <body>
     <div id="app">
@@ -34,15 +29,20 @@
         <span id="status" class="status">initializing…</span>
         <a class="repo-link" href="https://github.com/imaustink/browser-k8s" target="_blank" rel="noopener">GitHub</a>
       </header>
+      <div id="unsupported" class="unsupported" role="alert" hidden>
+        <strong class="title"></strong>
+        <p class="detail"></p>
+        <p class="problems"></p>
+      </div>
       <div id="terminal"></div>
       <div id="httppanel">
         <form id="http-form">
-          <input id="http-url" type="text" spellcheck="false" value="http://10.244.0.2/"
+          <input id="http-url" type="text" spellcheck="false" value="http://localhost:30080/"
             placeholder="http://&lt;pod-ip&gt;/path" />
           <button id="http-go" type="submit">Fetch</button>
           <button id="http-cancel" type="button" disabled>Cancel</button>
         </form>
-        <div id="http-status">Run a pod, then fetch its IP &mdash; e.g. http://10.244.0.2/</div>
+        <div id="http-status">Fetches from inside the node: a Pod IP, a Service IP, or a NodePort on localhost (the demo: http://localhost:30080/)</div>
         <iframe id="http-frame" sandbox="allow-scripts allow-forms allow-popups" title="Pod response"></iframe>
       </div>
     </div>

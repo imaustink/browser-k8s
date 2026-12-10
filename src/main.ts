@@ -4,21 +4,18 @@ import "@xterm/xterm/css/xterm.css";
 
 import "./style.css";
 import { loadConfig } from "./config";
-import { createEmulator } from "./emulator";
-import { GuestNetwork } from "./net/guest-network";
-import type { V86Instance } from "./v86";
+import { bootCluster, type Cluster } from "./k8s";
+import { detectSupport } from "./support";
 
 const statusEl = document.getElementById("status") as HTMLSpanElement;
-
-function setStatus(text: string): void {
+const setStatus = (text: string): void => {
   statusEl.textContent = text;
-}
+};
 
 // --- Terminal -------------------------------------------------------------
 
 const term = new Terminal({
   cursorBlink: true,
-  convertEol: false,
   fontFamily: "ui-monospace, Menlo, Consolas, monospace",
   fontSize: 14,
   theme: { background: "#000000" },
@@ -30,178 +27,58 @@ term.open(document.getElementById("terminal") as HTMLDivElement);
 fitAddon.fit();
 window.addEventListener("resize", () => fitAddon.fit());
 
-// --- Emulator -------------------------------------------------------------
+const say = (text: string): void => term.write(text.replace(/\n/g, "\r\n"));
 
-let emulator: V86Instance;
-try {
-  emulator = createEmulator(loadConfig());
-} catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
-  setStatus("error");
-  term.write(`\r\n\x1b[31mFailed to start emulator:\x1b[0m\r\n${message}\r\n`);
-  throw err;
+// --- Unsupported browsers ---------------------------------------------------
+
+function showUnsupported(title: string, detail: string, problems: string[]): void {
+  const banner = document.getElementById("unsupported") as HTMLDivElement;
+  (banner.querySelector(".title") as HTMLElement).textContent = title;
+  (banner.querySelector(".detail") as HTMLElement).textContent = detail;
+  (banner.querySelector(".problems") as HTMLElement).textContent = problems.length
+    ? `Details: ${problems.join("; ")}.`
+    : "";
+  banner.hidden = false;
+  document.getElementById("httppanel")?.setAttribute("hidden", "");
+  setStatus("unsupported browser");
+  say(`\x1b[33m${title}.\x1b[0m\n${detail}\n`);
 }
 
-// Buffer serial output and flush once per frame so we don't thrash xterm
-// when the guest produces a burst of bytes (e.g. during boot).
-let outBuffer: number[] = [];
-let flushScheduled = false;
-function flushOutput(): void {
-  flushScheduled = false;
-  if (outBuffer.length === 0) return;
-  term.write(new Uint8Array(outBuffer));
-  outBuffer = [];
-}
+// --- Shell ------------------------------------------------------------------
+// A login shell on its own pty in the guest. The pty carries the window size,
+// so resizing the page resizes the shell (SIGWINCH) like a real terminal.
 
-// --- Guest tty size sync --------------------------------------------------
-// A raw serial line carries no winsize/SIGWINCH channel, so the guest console
-// defaults to 80 columns and long lines (notably pasted commands) wrap at
-// column 80 even when the terminal is far wider. We push the real size to the
-// guest with `stty` whenever it changes. Running `stty` would normally echo a
-// visible command and a fresh prompt; since we own the xterm view we hide that
-// round-trip from the display.
-//
-// We can't hide it by matching the reprinted prompt alone: busybox's line
-// editor redraws the prompt as it ingests the injected bytes, so the prompt
-// string shows up early and a naive matcher stops too soon. Instead we append
-// `printf '\001\001'`, which the guest emits as the raw bytes 0x01 0x01 *only
-// when the command executes*. The command's own echo contains the literal text
-// "\001" (backslash, digits), never the raw control bytes, so the sentinel is
-// unambiguous. We drop everything up to the sentinel (hides the echo + any
-// redraw), then drop the single prompt the shell reprints after it.
+let typeInto: ((data: string) => void) | null = null;
+let resizeTo: ((cols: number, rows: number) => void) | null = null;
+term.onData((data) => typeInto?.(data));
+term.onResize(({ cols, rows }) => resizeTo?.(cols, rows));
 
-const SENTINEL = "\x01\x01";
-const PROMPT_RE = /[#$%>] $/;
-const PROMPT_ENDS = new Set([0x23, 0x24, 0x25, 0x3e]); // # $ % >
-
-let sentCols = 0;
-let sentRows = 0;
-// Latched true once the shell's first prompt appears, so we never inject into
-// the boot stream and don't depend on the live line state being a clean prompt
-// at the exact moment a sync is requested.
-let shellUp = false;
-// Text of the line currently on screen (reset at each newline).
-let visibleLine = "";
-// phase 0 = waiting for the execution sentinel; phase 1 = dropping the prompt.
-let suppress: { phase: number; sIdx: number; prev: number; dropped: number } | null = null;
-let resyncPending = false;
-
-function appendByte(byte: number): void {
-  outBuffer.push(byte);
-  if (byte === 0x0a || byte === 0x0d) {
-    visibleLine = "";
-  } else if (byte >= 0x20 && byte < 0x7f) {
-    visibleLine += String.fromCharCode(byte);
-    if (!shellUp && PROMPT_RE.test(visibleLine)) shellUp = true;
-  }
-  if (!flushScheduled) {
-    flushScheduled = true;
-    requestAnimationFrame(flushOutput);
-  }
-}
-
-emulator.add_listener("serial0-output-byte", (value) => {
-  const byte = value as number;
-  if (suppress) {
-    suppress.dropped++;
-    if (suppress.phase === 0) {
-      // Drop the echoed command (and any line-editor redraw) until the guest
-      // emits the raw sentinel bytes that only `printf` execution produces.
-      if (byte === SENTINEL.charCodeAt(suppress.sIdx)) {
-        if (++suppress.sIdx === SENTINEL.length) {
-          suppress.phase = 1;
-          suppress.prev = 0;
-        }
-      } else {
-        suppress.sIdx = byte === SENTINEL.charCodeAt(0) ? 1 : 0;
-      }
-    } else {
-      // Drop the reprinted prompt up to and including its trailing "<sigil> ".
-      if (byte === 0x20 && PROMPT_ENDS.has(suppress.prev)) {
-        suppress = null;
-        if (resyncPending) {
-          resyncPending = false;
-          syncGuestTtySize();
-        }
-      } else {
-        suppress.prev = byte;
-      }
+async function runShell(cluster: Cluster): Promise<void> {
+  for (;;) {
+    const pty = await cluster.spawnShell(term.cols, term.rows);
+    typeInto = (data) => void pty.write(data);
+    resizeTo = (cols, rows) => pty.resize(cols, rows);
+    term.focus();
+    const reader = pty.output.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      term.write(value);
     }
-    // Safety valve: never swallow output forever if the round-trip goes awry.
-    if (suppress && suppress.dropped > 4096) suppress = null;
-    return;
+    await pty.ended.catch(() => undefined);
+    typeInto = null;
+    resizeTo = null;
+    say("\n\x1b[90m[shell exited — press any key for a new one]\x1b[0m\n");
+    await new Promise<void>((resolve) => {
+      typeInto = () => resolve();
+    });
   }
-  appendByte(byte);
-});
-
-function syncGuestTtySize(): void {
-  // Wait until the shell is actually up so we never inject into the boot stream.
-  if (!shellUp) return;
-  if (term.cols === sentCols && term.rows === sentRows) return;
-  // Don't start a second hidden round-trip while one is in flight; re-check the
-  // size once it finishes.
-  if (suppress) {
-    resyncPending = true;
-    return;
-  }
-  sentCols = term.cols;
-  sentRows = term.rows;
-  suppress = { phase: 0, sIdx: 0, prev: 0, dropped: 0 };
-  emulator.serial0_send(`stty cols ${term.cols} rows ${term.rows};printf '\\001\\001'\n`);
 }
 
-term.onData((data) => {
-  // The user is interacting, so the shell is at (or near) a prompt — sync the
-  // size first so their input echoes and wraps at the real width.
-  syncGuestTtySize();
-  emulator.serial0_send(data);
-});
-
-// Re-sync live on window resize, debounced so a window drag doesn't fire a
-// burst of syncs. Only when sitting at a clean prompt, so a resize never
-// corrupts a half-typed command.
-let resizeTimer: number | undefined;
-term.onResize(() => {
-  if (resizeTimer !== undefined) clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => {
-    if (PROMPT_RE.test(visibleLine)) syncGuestTtySize();
-  }, 120);
-});
-
-// --- Status wiring --------------------------------------------------------
-
-emulator.add_listener("download-progress", (data) => {
-  const p = data as { file_name?: string; loaded?: number; total?: number };
-  if (p.total) {
-    const pct = Math.floor(((p.loaded ?? 0) / p.total) * 100);
-    setStatus(`downloading ${p.file_name ?? "image"} ${pct}%`);
-  } else {
-    setStatus(`downloading ${p.file_name ?? "image"}…`);
-  }
-});
-
-emulator.add_listener("download-error", (data) => {
-  const p = data as { file_name?: string };
-  setStatus(`download error: ${p.file_name ?? "image"}`);
-});
-
-emulator.add_listener("emulator-ready", () => setStatus("booting…"));
-emulator.add_listener("emulator-started", () => {
-  setStatus("running");
-  term.focus();
-});
-
-// --- HTTP forwarder (browser -> Pod via the guest NIC) --------------------
-// A virtual peer on the guest LAN (10.0.2.2) bridged to v86's emulated NIC:
-// the guest forwards our traffic to Pod IPs, so the browser can speak HTTP to
-// a Pod or NodePort-less Service directly.
-
-const guestNet = new GuestNetwork({
-  send: (frame) => emulator.bus.send("net0-receive", frame),
-});
-emulator.add_listener("net0-send", (data) => guestNet.onFrame(data as Uint8Array));
-// Handy for ad-hoc use from the devtools console: `await k8sNet.httpGet(url)`.
-(window as unknown as { k8sNet: GuestNetwork }).k8sNet = guestNet;
+// --- Pod preview --------------------------------------------------------------
+// GETs a URL from inside the guest (with curl on the node), so Pod IPs,
+// Service ClusterIPs and NodePorts on localhost all work, and shows the
+// response. Polls until the server answers, since the Pod may still be starting.
 
 const httpForm = document.getElementById("http-form") as HTMLFormElement;
 const httpUrl = document.getElementById("http-url") as HTMLInputElement;
@@ -210,81 +87,102 @@ const httpCancel = document.getElementById("http-cancel") as HTMLButtonElement;
 const httpStatus = document.getElementById("http-status") as HTMLDivElement;
 const httpFrame = document.getElementById("http-frame") as HTMLIFrameElement;
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-// Each poll run bumps this token; the in-flight loop compares against it and
-// bails the moment a newer run (or a cancel / URL edit) supersedes it, so only
-// one preview loop is ever live.
-let httpPollToken = 0;
+const escapeHtml = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Reflect whether a poll loop is running in the button states: Fetch is disabled
-// while polling, Cancel only enabled while polling.
+// Each poll run bumps the token; a loop bails as soon as a newer run (or a
+// cancel, or an edit to the URL) supersedes it, so only one is ever live.
+let pollToken = 0;
+let cluster: Cluster | null = null;
+
 function setPolling(active: boolean): void {
-  httpGo.disabled = active;
+  httpGo.disabled = active || !cluster;
   httpCancel.disabled = !active;
 }
 
-// Stop any in-flight poll loop (bumping the token makes the loop bail).
 function stopPolling(): void {
-  httpPollToken++;
+  pollToken++;
   setPolling(false);
 }
 
 async function startPolling(url: string): Promise<void> {
-  if (!url) return;
-  const token = ++httpPollToken;
+  if (!url || !cluster) return;
+  const token = ++pollToken;
   setPolling(true);
   httpFrame.removeAttribute("srcdoc");
-  // Poll until the server answers (the Pod/Service may still be coming up), then
-  // render its response as soon as it's reachable — no manual retrying needed.
   let attempt = 0;
-  while (token === httpPollToken) {
+  while (token === pollToken) {
     attempt++;
-    httpStatus.textContent =
-      attempt === 1 ? `→ GET ${url}…` : `waiting for ${url}… (attempt ${attempt})`;
+    httpStatus.textContent = attempt === 1 ? `→ GET ${url}…` : `waiting for ${url}… (attempt ${attempt})`;
     try {
-      // Short per-attempt timeout so a not-yet-listening server retries quickly.
-      const res = await guestNet.httpGet(url, 5000);
-      if (token !== httpPollToken) return; // superseded while awaiting
+      const res = await cluster.httpGet(url, 5000);
+      if (token !== pollToken) return;
       httpStatus.textContent = `HTTP ${res.status} ${res.statusText}`.trim();
-      const contentType = res.headers["content-type"] ?? "";
-      const looksHtml = contentType.includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
-      // srcdoc renders in an opaque-origin sandboxed frame (no allow-same-origin),
-      // so the Pod's page can't reach back into this document.
+      const looksHtml = (res.headers["content-type"] ?? "").includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
+      // srcdoc renders in an opaque-origin sandboxed frame (no
+      // allow-same-origin), so the Pod's page cannot reach this document.
       httpFrame.srcdoc = looksHtml
         ? res.text
         : `<pre style="margin:0;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word">${escapeHtml(res.text)}</pre>`;
       break;
-    } catch {
-      if (token !== httpPollToken) return; // superseded while awaiting
-      // Server not up yet (refused/timed out); wait briefly and try again.
-      await sleep(1000);
+    } catch (err) {
+      if (token !== pollToken) return;
+      if (err instanceof Error && /only http/.test(err.message)) {
+        httpStatus.textContent = err.message;
+        break;
+      }
+      await sleep(2000);
     }
   }
-  if (token === httpPollToken) setPolling(false);
+  if (token === pollToken) setPolling(false);
 }
 
 httpForm.addEventListener("submit", (event) => {
   event.preventDefault();
   void startPolling(httpUrl.value.trim());
 });
-
-// Cancel button stops the active poll loop.
 httpCancel.addEventListener("click", () => {
   stopPolling();
   httpStatus.textContent = "Stopped.";
 });
-
-// Editing the URL cancels the running poll so it never keeps hitting a stale
-// target while the user is typing a new one; they re-run with Fetch / Enter.
 httpUrl.addEventListener("input", () => stopPolling());
 
-// Auto-start polling the default URL on page load so the preview appears as soon
-// as the server is reachable, with no manual click.
-void startPolling(httpUrl.value.trim());
+// --- Boot -------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  setPolling(false);
+  setStatus("checking browser…");
+  const support = await detectSupport();
+  if (!support.ok) {
+    showUnsupported(support.title, support.detail, support.problems);
+    return;
+  }
+
+  const cfg = loadConfig();
+  say(`\x1b[90mbrowser-k8s: booting Linux (unkernel, ${cfg.cpus} CPUs, ${cfg.memoryMiB} MiB) — about a minute to a running cluster.\x1b[0m\n`);
+  try {
+    cluster = await bootCluster(cfg, setStatus);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    setStatus("error");
+    say(`\n\x1b[31mFailed to start:\x1b[0m\n${message}\n`);
+    throw err;
+  }
+  if (cluster.memoryMiB < cfg.memoryMiB) {
+    say(`\x1b[33mThe browser could not reserve ${cfg.memoryMiB} MiB; running with ${cluster.memoryMiB} MiB.\x1b[0m\n`);
+  }
+  // Handy from the devtools console: `await k8s.guest.exec("kubectl", ["get", "pods"])`.
+  (window as unknown as { k8s: Cluster }).k8s = cluster;
+  setStatus("starting Kubernetes…");
+  void runShell(cluster);
+  setPolling(false);
+  if (await cluster.ready) {
+    setStatus(`ready · ${cluster.memoryMiB} MiB`);
+    void startPolling(httpUrl.value.trim());
+  } else {
+    setStatus("Kubernetes failed to start (see the terminal)");
+  }
+}
+
+void main();

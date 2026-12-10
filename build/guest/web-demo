@@ -1,0 +1,21 @@
+#!/bin/sh
+# Smoke test: deploy nginx (an image baked into the k8s disk, so it runs with
+# no network) with a NodePort Service on 30080, wait for it, and show where it
+# landed. Re-runnable: kubectl apply is idempotent.
+set -e
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+MANIFEST=/etc/kubernetes/demo/web-demo.yaml
+
+echo "[web-demo] applying $MANIFEST"
+kubectl apply -f "$MANIFEST"
+echo "[web-demo] waiting for the deployment to become available"
+if kubectl rollout status deployment/web --timeout=180s >/dev/null; then
+	echo "[web-demo] deployment is available"
+else
+	echo "[web-demo] WARN: deployment not available yet; current state below"
+fi
+echo "[web-demo] pods:"
+kubectl get pods -l app=web -o wide
+POD_IP=$(kubectl get pod -l app=web -o 'jsonpath={.items[0].status.podIP}' 2>/dev/null || true)
+echo "[web-demo] try: curl http://localhost:30080/   (the Service's NodePort)"
+[ -z "$POD_IP" ] || echo "[web-demo]  or: curl http://$POD_IP/   (the Pod itself)"

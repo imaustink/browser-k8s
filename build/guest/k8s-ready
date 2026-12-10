@@ -1,0 +1,52 @@
+#!/bin/sh
+# Blocks until the cluster is usable, then shows the node and the demo. The
+# login shell runs it while the cluster is still starting (profile.sh), so the
+# terminal shows progress instead of kubectl errors.
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+SENTINEL=/run/k8s-ready
+
+show() {
+	kubectl get nodes
+	if [ -s /var/log/web-demo.log ]; then
+		echo
+		echo "web-demo:"
+		echo "-------------------------------------------------------------------"
+		cat /var/log/web-demo.log
+	fi
+}
+
+if [ -e "$SENTINEL" ]; then
+	echo "browser-k8s is ready."
+	show
+	exit 0
+fi
+
+echo "Starting Kubernetes (k3s). This takes about a minute."
+trap 'echo; exit 130' INT TERM
+start=$(date +%s)
+last=""
+while [ ! -e "$SENTINEL" ]; do
+	if [ -e /run/k8s-failed ]; then
+		[ -t 1 ] && printf '\r\033[K'
+		echo "Kubernetes failed to start. From /var/log/k8s-boot.log:"
+		tail -n 6 /var/log/k8s-boot.log
+		exit 1
+	fi
+	# One line of progress: the boot step, else the newest k3s log line.
+	step=$(tail -n 1 /var/log/k8s-boot.log 2>/dev/null)
+	case "$step" in
+	*"node is Ready"* | *web-demo* | *"[web-demo]"*) msg="deploying the nginx demo" ;;
+	*) msg=$(tail -n 1 /var/log/k3s.log 2>/dev/null | sed 's/^time="[^"]*" level=[a-z]* msg="//; s/^[IWE][0-9]* [0-9:.]* *[0-9]* [^]]*] //; s/"$//' | cut -c1-60) ;;
+	esac
+	[ -n "$msg" ] || msg="starting"
+	if [ -t 1 ]; then
+		printf '\r\033[K  %3ss  %s' "$(( $(date +%s) - start ))" "$msg"
+	elif [ "$msg" != "$last" ]; then
+		echo "  $msg"
+	fi
+	last=$msg
+	sleep 1
+done
+[ -t 1 ] && printf '\r\033[K'
+echo "browser-k8s is ready after $(( $(date +%s) - start )) s."
+show

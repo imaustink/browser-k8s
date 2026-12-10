@@ -150,3 +150,36 @@ button:disabled {
   border-radius: 6px;
   background: #fff;
 }
+
+/* Shown instead of booting when the browser can't run the guest (Safari < 27,
+   or any browser without WebAssembly JSPI). */
+.unsupported {
+  margin: 12px;
+  padding: 14px 16px;
+  border: 1px solid #8a6d1f;
+  border-radius: 8px;
+  background: #2a2312;
+  color: #f1dfa6;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.unsupported[hidden],
+#httppanel[hidden] {
+  display: none;
+}
+
+.unsupported .title {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+
+.unsupported p {
+  margin: 4px 0 0;
+}
+
+.unsupported .problems {
+  font-size: 12px;
+  opacity: 0.75;
+}

@@ -1,12 +1,14 @@
-# browser-k8s: How It Works & What We Learned
+# browser-k8s: How It Works
 
-A real Kubernetes cluster — control plane **and** a real container-running node —
-booting unattended inside a single browser tab. No backend, no remote VM. The
-whole thing runs on an x86 PC emulated in WebAssembly, and the containers are
-genuinely created by real `containerd` + `runc`.
+A real Kubernetes cluster, control plane **and** a real container-running node,
+booting unattended inside a single browser tab. No backend, no remote VM. A
+real Linux kernel compiled to WebAssembly runs a Debian userland and
+[k3s](https://k3s.io/), and the containers are genuinely created by
+`containerd` and `runc`.
 
-This document explains how the pieces fit together and the (many) things we
-learned getting a real `kubelet` to run real containers on an emulated 386.
+This document explains how the pieces fit together, the decisions behind them,
+and what we learned. The first version of the project ran on an emulated x86
+PC instead; [section 9](#9-history-the-v86-era) summarizes that era.
 
 ---
 
@@ -15,363 +17,210 @@ learned getting a real `kubelet` to run real containers on an emulated 386.
 ```mermaid
 flowchart TB
     subgraph Browser["Browser tab (crossOriginIsolated)"]
-        UI["Vite + TypeScript UI<br/>xterm.js terminal"]
-        subgraph v86["v86 — x86 PC emulated in WASM"]
-            subgraph VM["Alpine Linux i686 guest"]
-                init["guest-init.sh (boot script)"]
-                subgraph CP["Control plane (127.0.0.1)"]
-                    kine["kine<br/>(etcd API over SQLite)"]
+        UI["Vite + TypeScript UI<br/>xterm.js terminal, Pod preview"]
+        subgraph UK["unkernel: Linux 7.3 compiled to WebAssembly<br/>(2 CPUs, each a Web Worker on shared memory)"]
+            subgraph Guest["Debian 13 userland (aarch64, run by a JIT)"]
+                boot["k8s-boot (from the k8s disk)"]
+                subgraph K3S["k3s server (one process)"]
+                    kine["kine + SQLite"]
                     api["kube-apiserver"]
-                    cm["kube-controller-manager"]
-                    sched["kube-scheduler"]
-                end
-                subgraph Node["Real node"]
+                    ctrl["controller-manager<br/>scheduler"]
                     kubelet["kubelet"]
-                    containerd["containerd + runc"]
-                    cni["CNI bridge (cni0)"]
-                    pods["Pods<br/>(pause + busybox)"]
                 end
+                containerd["containerd + runc"]
+                pods["Pods (CoreDNS, nginx, yours)"]
             end
         end
+        disks["HTTP disks (Range requests)<br/>debian.erofs · k8s.ext4"]
     end
 
-    UI -->|"serial console (ttyS0)"| VM
-    init --> kine --> api
-    api --> cm
-    api --> sched
-    api --> kubelet
+    UI -->|"pty over vsock (spawn)"| Guest
+    UI -->|"exec: curl for the preview"| Guest
+    disks --> Guest
+    boot --> K3S
     kubelet --> containerd --> pods
-    cni --> pods
 ```
 
-Everything above the browser line is ordinary, unmodified Kubernetes — just
-compiled for 32-bit x86 and wired together by a single shell script.
+Everything inside the guest is ordinary, unmodified software: the k3s release
+binary for `linux/arm64`, Debian's userland, and stock container images.
 
 ---
 
-## 2. The host side (what runs in the browser, not the VM)
+## 2. The host side (what runs in the browser)
 
-The "outer" app is a small TypeScript + Vite project that does three things:
+A small TypeScript + Vite app:
 
-1. **Hosts [v86](https://github.com/copy/v86)** — a 32-bit x86 emulator compiled
-   to WebAssembly. It emulates a whole PC: CPU, memory, serial port, virtio
-   devices.
-2. **Renders a terminal** with xterm.js, wired to the emulated machine's serial
-   console (`ttyS0`). What you type goes to a real Linux shell inside the VM.
-3. **Serves itself with COOP/COEP headers** so the page is `crossOriginIsolated`,
-   which is required to use `SharedArrayBuffer` — v86 needs it for performance.
+- [src/support.ts](../src/support.ts) checks that the browser can run the
+  guest (WebAssembly JSPI, cross-origin isolation) before downloading
+  anything, and shows a message instead of booting when it can't: a
+  Safari-specific one for Safari 26 and older, a generic one otherwise.
+- [src/k8s.ts](../src/k8s.ts) boots the guest with
+  [unkernel](https://github.com/pithings/unkernel)'s SDK, runs the boot
+  script, waits for the cluster, opens shells and runs the preview's HTTP
+  requests.
+- [src/main.ts](../src/main.ts) wires the terminal and the preview panel.
+- [src/config.ts](../src/config.ts) holds the asset URLs and the memory and
+  CPU settings (`?mem=`, `?cpus=`).
+- [server/server.mjs](../server/server.mjs) serves the build with COOP/COEP
+  headers and Range requests; [public/coi-serviceworker.js](../public/coi-serviceworker.js)
+  adds the headers on hosts that can't (GitHub Pages).
 
-Key files:
+The page needs to be **cross-origin isolated** because each guest CPU runs in
+its own Web Worker on a shared `WebAssembly.Memory` (a `SharedArrayBuffer`).
 
-- [src/emulator.ts](../src/emulator.ts) — constructs and boots the v86 machine.
-- [src/config.ts](../src/config.ts) — emulator config (RAM size, boot mode, kernel cmdline).
-- [server/server.mjs](../server/server.mjs) — zero-dependency static server that sets the isolation headers in production.
-- [scripts/setup-assets.mjs](../scripts/setup-assets.mjs) — stages the v86 runtime + BIOS blobs into `public/`.
+### The terminal
 
-### v86 gotchas we hit
+The terminal is a login shell (`bash -l`, as root) on its own pty in the
+guest, spawned over vsock with `guest.spawn()`. A real pty carries the window
+size, so resizing the page resizes the shell (SIGWINCH), and full-screen
+programs work. The guest's console (kernel log, init) goes to devtools
+instead.
 
-- The npm `v86` package is `0.5.x` (not the older `0.4.x`). It ships
-  `build/libv86.js` (a classic script that defines a global `V86`) and
-  `build/v86.wasm`, but **not** the BIOS blobs. We fetch `seabios.bin` /
-  `vgabios.bin` from the v86 GitHub `master` branch (tagged refs 404).
-- v86 must be loaded via a classic `<script>` using the global `V86` — bundling
-  it as ESM doesn't work cleanly, so Vite is told to exclude it from
-  optimization.
-- No `SharedArrayBuffer` → no v86. That's why the COOP/COEP isolation headers
-  are non-negotiable.
+### The Pod preview
 
----
-
-## 3. Booting a real Linux inside the tab (the 9p trick)
-
-Instead of shipping a disk image, the guest filesystem is served as **plain
-files over HTTP** and mounted by the guest over **9p** (a network filesystem
-that v86 emulates via virtio).
-
-The build produces, from an Alpine Docker image:
-
-- `public/images/v86-k8s/fs.json` — a manifest of every file (path, size, mode, content hash).
-- `public/images/v86-k8s/rootfs-flat/` — the file contents, content-addressed as `sha256[:8].bin.zst` (zstd-compressed).
-
-v86 is configured with:
-
-```
-filesystem: { baseurl, basefs }   // serve the 9p root from those files
-bzimage_initrd_from_filesystem: true   // pull kernel + initrd from /boot in the rootfs
-```
-
-and a kernel command line of:
-
-```
-console=ttyS0 rw root=host9p rootfstype=9p rootflags=trans=virtio,cache=loose modules=virtio_pci tsc=reliable
-```
-
-The browser only downloads the files it actually touches, so boot is reasonably
-quick despite the rootfs being a few hundred MB.
-
-The image is built by [build/v86-image/build-v86-image.sh](../build/v86-image/build-v86-image.sh),
-which `docker build --platform linux/386`s [the Dockerfile](../build/v86-image/Dockerfile),
-exports the rootfs, then runs `tools/fs2json.py` + `tools/copy-to-sha256.py`
-(pure-stdlib Python; the `--zstd` path needs Python 3.14+).
-
-> **Why Alpine `linux-virt`?** It's a small kernel with the virtio + 9p drivers
-> v86 needs. `mkinitfs -F "base virtio 9p"` bakes those modules into the initrd
-> so the 9p root can be mounted at boot.
+The panel under the terminal runs `curl -i <url>` **in the guest** with
+`guest.exec()` and renders the response in a sandboxed iframe (`srcdoc`, no
+`allow-same-origin`). Because the request starts on the node, a Pod IP, a
+Service ClusterIP and a NodePort on `localhost` all work. It polls until the
+server answers, since the Pod may still be starting.
 
 ---
 
-## 4. The control plane
+## 3. The guest
 
-A single boot script, [build/guest-init.sh](../build/guest-init.sh), brings the
-whole cluster up in order. It is **shared** between the amd64 Docker test path
-and the v86 path, so every line has to be safe in both.
+unkernel compiles Linux itself to WebAssembly (`arch/wasm`) and links in an
+aarch64 CPU emulator with a JIT, so unmodified aarch64 Linux user space runs
+on it. The page gives it:
 
-Boot sequence:
+| Piece | What | Size |
+| --- | --- | --- |
+| Kernel | unkernel's bundle (from the npm package): the kernel lowered to 32-bit memory, its base initramfs, and a patch to the SMP kernel | 13 MB |
+| Root | unkernel's Debian 13 image (erofs, read-only; changes go to an in-memory overlay) | 78 MB |
+| k8s disk | ext4, read-only: k3s, offline images, boot scripts ([build/](../build/)) | 146 MB |
 
-1. **Networking + hostname.** v86's Alpine doesn't start networking, so loopback
-   is **down** — and the entire control plane talks over `127.0.0.1`. We bring
-   `lo` up and set a valid hostname (the apiserver rejects `(none)` as a Lease
-   label).
-2. **PKI + token.** One-time self-signed serving cert, a service-account
-   keypair, and a single static admin bearer token.
-3. **kine** — presents an etcd API backed by a local SQLite file. This is the
-   cluster's datastore (the same trick k3s uses).
-4. **kube-apiserver** — `--authorization-mode=AlwaysAllow` + the static admin
-   token, `--endpoint-reconciler-type=none` (single node).
-5. **kube-controller-manager** — runs the controllers that turn Deployments /
-   Jobs / etc. into Pods.
-6. **kube-scheduler** — assigns Pods to the node.
-7. **The node** — the real kubelet + containerd (below).
+Both disks are **HTTP disks**: the guest reads them in blocks with Range
+requests, so only what it touches is downloaded (k3s and the images are read
+in full; most of Debian isn't). Their URLs carry a content hash
+(`VITE_ASSET_VERSION`), because mixing ranges of two versions of a disk would
+corrupt it, and they're opened with `ignoreValidator`, because GitHub Pages'
+edge nodes disagree on ETags.
 
-### Control-plane lessons
+**Two CPUs, the SMP kernel.** k3s refuses to start without the cpuset cgroup
+controller, which only unkernel's SMP kernel has. The bundle carries the SMP
+kernel as a patch, applied when the kernel is loaded with `{ smp: true }`.
+Without that option `cpus: 2` silently boots one CPU and k3s fails.
 
-- **`AlwaysAllow` silently disables anonymous auth**, so you *must* authenticate.
-  We use a static `token,user,uid,"groups"` file and a kubeconfig that carries
-  the token with `insecure-skip-tls-verify`.
-- **`kube-controller-manager` is required** for anything higher-level than a bare
-  Pod. The `kubelet` only runs Pods that already exist; Deployments and
-  Jobs need controllers to *create* those Pods.
-- The apiserver on emulated 386 takes **~1–2 minutes** to become ready. Timeouts
-  in the boot script are generous and non-fatal (downstream components retry).
+**No network device.** Nothing leaves the tab. k3s needs a default route to
+pick the node's address, so `k8s-boot` adds a dummy interface (`k8s0`,
+10.0.2.15) with one. Pods talk over flannel's bridge inside the node as usual.
 
----
-
-## 5. The headline: a real node, not a fake one
-
-We started with `node-faker` — a small Go program using client-go that
-registered a fake node and flipped Pods to `Running`. It was great for demoing
-the control plane, but nothing actually ran. It has since been removed in favour
-of a real node.
-
-The goal became: **run a real container.** That means a real `kubelet` driving a
-real container runtime, which on Alpine's 32-bit x86 port is fully available:
-
-- `containerd` 2.0, `runc` 1.2, `crun`, `cri-tools` (`crictl`),
-  `cni-plugins`, `cni-plugin-flannel` — all installable via `apk` under
-  `i386/alpine:3.21`.
-
-`guest-init.sh` boots the real node when `kubelet` + `containerd` are present
-(they always are in the v86 image). The real-node path
-([guest-init.sh](../build/guest-init.sh)):
-
-1. Mounts cgroup v2, loads `bridge`/`veth`/`br_netfilter`.
-2. Gives `eth0` a static IP (`10.0.2.15`) for the node's `InternalIP`.
-3. Starts `containerd`, waits for its socket.
-4. Imports the **offline** image tarballs (no registry is reachable from the
-   tab).
-5. Starts `kubelet` pointed at containerd over CRI.
-
-The result, on a clean unattended boot:
-
-```text
-$ kubectl get nodes
-NAME           STATUS   ROLES    AGE   VERSION
-browser-node   Ready    <none>   77s   v0.0.0-master+$Format:%H$
-
-$ kubectl run realboot --image=docker.io/i386/busybox --image-pull-policy=Never \
-    --command -- sh -c 'echo HELLO; uname -a; sleep 3600'
-
-$ kubectl get pod realboot -o wide
-NAME       READY   STATUS    IP           NODE
-realboot   1/1     Running   10.244.0.2   browser-node
-
-$ crictl logs <id>
-HELLO-FROM-CLEAN-BOOT
-Linux realboot 6.12.94-0-virt #1-Alpine SMP ... i686 GNU/Linux
-```
-
-That `i686` line is a real process, started by `runc`, inside a real Linux
-namespace, on a CPU that exists only as WebAssembly.
+**Memory.** 2 GiB by default; `?mem=` picks 1024–4096 MiB. The bundled kernel
+is lowered to 32-bit memory so it runs everywhere JSPI does, which caps it at
+4 GiB. If the browser can't reserve the requested size, the page falls back
+to 1536, then 1024 MiB, and says so in the terminal.
 
 ---
 
-## 6. Building 32-bit Kubernetes
+## 4. Booting the cluster
 
-Kubernetes doesn't ship 386 server binaries, but the code is pure Go and
-cross-compiles cleanly. We build inside a `golang:1.22` container (to match k8s
-v1.29's toolchain rather than the host's newer Go) — see
-[build/build-k8s-386.sh](../build/build-k8s-386.sh):
+[build/guest/k8s-boot](../build/guest/k8s-boot), run by the page as root right
+after the guest comes up:
 
-```bash
-GOOS=linux GOARCH=386 CGO_ENABLED=0 go build -ldflags="-s -w $VERSION_LDFLAGS" ./cmd/kubelet
-```
+1. Links `k3s` into `/usr/local/bin`, plus `kubectl`, `crictl` and `ctr`
+   (k3s is a multi-call binary).
+2. Adds the dummy interface and default route.
+3. Mounts a tmpfs on `/var/lib/rancher/k3s`: the cluster lives in RAM and
+   vanishes on reload, like everything else in the guest. (containerd's
+   overlayfs snapshotter can't stack on the root's overlay anyway.)
+4. Links the image tarballs into `/var/lib/rancher/k3s/agent/images/`, which
+   k3s imports at start.
+5. Starts `k3s server` with traefik, servicelb, metrics-server,
+   local-storage and the Gateway API CRDs disabled: fewer images, less RAM.
+6. Waits for the node to be Ready, runs `web-demo` (nginx and a NodePort
+   Service on 30080), and drops `/run/k8s-ready`, or `/run/k8s-failed` if k3s
+   exits.
 
-This gave us 386 `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`,
-and `kubelet`. **No atomic-alignment panics** — the old "k8s can't run on 386"
-worry didn't materialize.
+The page polls for those files to update its status bar. A new shell runs
+[k8s-ready](../build/guest/k8s-ready) while the cluster is starting, so the
+terminal shows progress instead of kubectl errors.
 
-**Stamp the version.** A bare `go build ./cmd/kubelet` omits the ldflags
-Kubernetes' own build (`hack/lib/version.sh`) injects, so the node reports
-`VERSION = v0.0.0-master+$Format:%H$`. We set the same `-X` vars on both
-`k8s.io/component-base/version` and `k8s.io/client-go/pkg/version`
-(`gitVersion`, `gitCommit`, `gitTreeState`, `gitMajor`, `gitMinor`,
-`buildDate`) so `kubectl get node` shows a real version like `v1.29.3`.
-
-The one exception: **`kine` must be built with CGO** (`CGO_ENABLED=1` inside
-`i386/alpine` with `gcc musl-dev sqlite-dev`). The pure-Go build compiles but
-fails at runtime with "built without CGO, sqlite is disabled."
-
-`kubectl` has an official 386 release, so we just download it.
-
----
-
-## 7. The bugs we fought (and how we won)
-
-Getting from "node registers" to "container actually runs" was a gauntlet. In
-order:
-
-| # | Symptom | Root cause | Fix |
-|---|---------|-----------|-----|
-| 1 | Pod stuck `Pending`, `FailedScheduling` | kubelet adds a `node.kubernetes.io/not-ready:NoSchedule` taint at registration; we'd disabled the controller that clears it | Re-enable the **`nodelifecycle`** controller |
-| 2 | kubelet refuses to start: "nodeIP can't be loopback" | `--node-ip=127.0.0.1` is rejected | Give `eth0` a static `10.0.2.15/24` and use that |
-| 3 | Sandbox create/destroy loop; containerd tries to pull from the internet | `ctr` isn't in Alpine's `containerd` package, so offline image import silently failed | `apk add` the separate **`containerd-ctr`** package |
-| 4 | containerd can't create the container snapshot | overlayfs `upperdir` is unsupported on a 9p root | Switch containerd to the **`native`** snapshotter |
-| 5 | No `pause` image for 386 | upstream `registry.k8s.io/pause` has no 386 variant | Build our own tiny 386 pause ([build/pause/pause.go](../build/pause/pause.go)) |
-| 6 | Every workload container dies, exit 128 | **the final boss** — see below | kubelet `--cpu-cfs-quota=false` |
-| 7 | `kubectl logs`/`exec` fail: `dial tcp: lookup browser-node ... connection refused` | the apiserver tries the node's **Hostname** address first and there's no DNS in the VM | apiserver `--kubelet-preferred-address-types=InternalIP,Hostname` so it dials `10.0.2.15:10250` |
-
-### The final boss: `cpu.max: no such file or directory`
-
-Even with everything else working — node Ready, scheduler binding, CNI handing
-out IPs, the pause sandbox running — the *workload* container crash-looped with:
-
-```
-runc create failed: ... error setting cgroup config for procHooks process:
-openat2 /sys/fs/cgroup/k8s.io/<id>/cpu.max: no such file or directory
-```
-
-The obvious guess was a cgroup v2 **delegation** problem — that the `cpu`
-controller wasn't enabled in `cgroup.subtree_control`. But it *was* enabled, at
-both the root and the `k8s.io` level. So why no `cpu.max`?
-
-Inspecting the actual sandbox cgroup gave it away:
-
-```
-$ ls /sys/fs/cgroup/k8s.io/<sandbox>/ | grep cpu
-cpu.idle  cpu.stat  cpu.stat.local  cpu.weight  cpu.weight.nice
-# ...no cpu.max
-```
-
-`cpu.weight` (CPU **shares**) exists, but `cpu.max` (CPU **bandwidth /
-quota**) does not. `cpu.max` only appears when the kernel is built with
-**`CONFIG_CFS_BANDWIDTH`** — and Alpine's `linux-virt` kernel isn't. runc tries
-to write `cpu.max` whenever the container has a CPU period set, hits a file that
-can't exist, and dies.
-
-The fix is a single kubelet flag:
-
-```
---cpu-cfs-quota=false
-```
-
-This tells kubelet not to set CPU CFS quota at all, so runc never touches
-`cpu.max`. It's a legitimate, documented option for systems without CFS
-bandwidth control. (Switching to the `linux-lts` kernel would also work, but
-`virt` is what v86's Alpine recipe is built around.)
-
-We validated the fix live by restarting just the kubelet with the flag,
-re-creating the Pod, and watching it go `Running` — then baked it into the boot
-script and rebuilt.
+Typical timings (Chrome 158, Apple silicon, 2 CPUs, 2 GiB): the guest is up in
+about 2 s, the node is Ready about 25 s later, and the demo answers about
+45–50 s after the page loads. Firefox is slower (about 70 s).
 
 ---
 
-## 8. Container networking (CNI)
+## 5. Offline images
 
-Pods get real IPs from a CNI bridge, configured in
-[build/v86-image/files/10-browserbridge.conflist](../build/v86-image/files/10-browserbridge.conflist):
+With no network, kubelet can't pull. k3s imports the tarballs on the k8s disk
+into containerd at start; they're pulled for `linux/arm64` with `crane` when
+the disk is built. The set: `nginx:alpine`, `busybox:1.37`, and the pause and
+CoreDNS images k3s itself needs.
 
-- a `bridge` plugin (`cni0`) with `host-local` IPAM on `10.244.0.0/24`,
-- a `loopback` plugin,
-- **no NAT / iptables** — pods don't need internet, and skipping it avoids
-  pulling in `br_netfilter` rules that complicate this minimal setup.
-
-Real veth pairs are created and attached to `cni0`; `kubectl get pod -o wide`
-shows real per-Pod addresses like `10.244.0.2`.
-
----
-
-## 9. Offline images
-
-Nothing can be pulled from a registry inside the tab, so the workload images are
-baked into the rootfs as tarballs and imported at boot:
-
-- A **custom 386 `pause`** image, built from [build/pause/pause.go](../build/pause/pause.go)
-  (a minimal init that reaps zombies and blocks on SIGTERM) into a `scratch`
-  image.
-- **`i386/busybox`**, pulled and `docker save`d.
-- A **custom 386 `nginx`** image ([build/v86-image/nginx/](../build/v86-image/nginx/)),
-  built from `i386/alpine` + `apk add nginx` (no reliable upstream `i386/nginx`),
-  with a self-contained config that logs to stdout/stderr so `kubectl logs` works.
-  Run it with
-  `kubectl run web --image=docker.io/browser-k8s/nginx:386 --image-pull-policy=Never`.
-
-[build/v86-image/build-images.sh](../build/v86-image/build-images.sh) produces
-both tarballs into `build/v86-image/images/`, the Dockerfile copies them into
-`/var/lib/browser-k8s-images/`, and `guest-init.sh` imports each with
-`ctr -n k8s.io images import` (then retags to the canonical `docker.io/...`
-form). Pods use `imagePullPolicy: Never`.
+The trick that removes the old `imagePullPolicy: Never` rule: **avoid
+`:latest` tags.** Kubernetes defaults the pull policy to `Always` for
+`:latest` (and for untagged references) and to `IfNotPresent` for anything
+else, so `kubectl run x --image=busybox:1.37` uses the local copy with no
+flags, while `--image=busybox` fails with `ErrImagePull`.
 
 ---
 
-## 10. Resource budget
+## 6. Browser support
 
-The real stack is heavier than the fake one. The 386 binaries' working set:
+unkernel needs **WebAssembly JSPI** (JavaScript Promise Integration), which
+lets the kernel's synchronous code wait on asynchronous browser APIs:
 
-- `kube-apiserver` ~354 MB, `kube-controller-manager` ~202 MB, `kine` ~78 MB,
-  plus `kubelet` + `containerd` + `kube-scheduler`.
+| Browser | Status |
+| --- | --- |
+| Chrome / Edge 137+ | Supported (end-to-end test in Chrome 158: ready in about 45 s) |
+| Firefox 153+ | Supported (end-to-end test in Firefox 159: ready in about 70 s) |
+| Safari 27+ | Has JSPI; passed the end-to-end test in WebKit 27.2 (about 48 s) |
+| Safari 26 and earlier, any iOS browser on iOS 26 or earlier | **Not supported**: no JSPI. The page shows a message instead of booting |
 
-We raised the emulated RAM to **1536 MB** ([src/config.ts](../src/config.ts),
-overridable via `VITE_MEMORY_MB`). 32-bit caps usable RAM at ~2 GB, so there's
-headroom but not a lot.
-
----
-
-## 11. Known limitations
-
-- Single node, single tenant, throwaway. The PKI/token setup is intentionally
-  minimal — this is a local toy, not a hardened cluster.
-
-> `kubectl logs`, `kubectl exec`, and `kubectl logs -f` all work on the real node
-> (the apiserver reaches the kubelet at its InternalIP — see bug #7). `crictl logs
-> <id>` inside the VM is still handy for low-level debugging, after
-> `export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock`.
+The check is on the feature (unkernel's `checkSupport()`), not the browser's
+name, so a browser that gains JSPI starts working without a change here.
 
 ---
 
-## 12. The short version of what we learned
+## 7. Why unkernel (and why not more memory)
 
-- **32-bit Kubernetes is fine.** It cross-compiles and runs; the old "386 won't
-  work" fear was unfounded. `kine` is the only piece that needs CGO.
-- **The runtime stack exists for 386** on Alpine — you just have to know that
-  `ctr` lives in `containerd-ctr`, and that a 9p root forces the `native`
-  snapshotter.
-- **Most of the pain is environmental, not Kubernetes-specific:** loopback being
-  down, a missing `pause` image, a kernel without CFS bandwidth control. Each
-  failure was a small, specific mismatch between what kubelet/containerd/runc
-  expect and what a minimal emulated box provides.
-- **Read the actual cgroup files.** The `cpu.max` bug looked like a delegation
-  problem for a long time; the fix only became obvious after listing the cgroup
-  directory and seeing `cpu.weight` present but `cpu.max` absent.
+The move from v86 was decided by a spike; its harnesses, logs and numbers are
+in [spike/unkernel/](../spike/unkernel/). In short:
 
-The payoff: open a tab, wait ~90 seconds, and `kubectl run` a real container on a
-real kubelet — with no server anywhere but your browser.
+- **Speed:** the demo runs about 50 s after load, against roughly 90 s to just
+  the apiserver on v86.
+- **Memory:** v86 capped the guest at 1792 MiB; the bundled unkernel kernel
+  allows 4 GiB, and a self-built wasm64 kernel 16 GiB (the browsers' memory64
+  ceiling). We don't ship the wasm64 kernel: it means building and pinning our
+  own kernel, and measurements showed 2 GiB is plenty for training-sized
+  workloads (100 idle nginx Pods fit in 1792 MiB).
+- **Real images:** standard `linux/arm64` images instead of 386-only builds.
+- **Real k3s:** the release binary instead of a hand-wired control plane.
+- **Cost:** Safari 26 and older can't run it (no JSPI).
+
+---
+
+## 8. Known limitations
+
+- Single node, single tenant, throwaway; everything is gone on reload.
+- No registry; only the baked-in images run.
+- No Ingress, LoadBalancer Services or persistent volumes (those components
+  are disabled to save memory).
+- The browser keeps every page of guest memory the guest has touched until
+  the tab closes (there's no balloon).
+
+---
+
+## 9. History: the v86 era
+
+Until December 2026 the cluster ran on [v86](https://github.com/copy/v86), an
+x86 PC emulated in WebAssembly, with an Alpine i686 guest and every
+Kubernetes binary cross-compiled for 32-bit x86: kine, kube-apiserver,
+controller-manager and scheduler wired together by a shell script, plus a real
+kubelet, containerd and runc. It worked, and taught us a lot (a hand-built
+386 pause image, the `native` snapshotter on a 9p root, `--cpu-cfs-quota=false`
+for a kernel without CFS bandwidth control, kubelet needing an InternalIP for
+`logs`/`exec`), but it was slow, capped at 1792 MiB, and limited to 386
+images. The full write-up of that design and its bugs is in this file's
+history, at commit `36ef396`
+([docs/how-it-works.md](https://github.com/imaustink/browser-k8s/blob/36ef396/docs/how-it-works.md)).

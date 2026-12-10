@@ -1,42 +1,20 @@
-# Builds the Vite app and publishes it to GitHub Pages.
+# Builds the Vite app and the guest images, and publishes them to GitHub Pages.
 #
-# The ~340 MB v86 rootfs under public/images/v86-k8s/ is gitignored and too heavy
-# to keep in git, so this workflow downloads a prebuilt `rootfs.tar` (repo
-# variable ROOTFS_TARBALL_URL) and unpacks it before `vite build`.
+# Everything is built here from the committed sources; no release assets or
+# repo variables are needed:
+#   - public/images/debian.erofs: unkernel's Debian image, downloaded from the
+#     release of the pinned unkernel version and checked (npm run setup).
+#   - public/images/k8s.ext4: k3s, the offline container images and the boot
+#     scripts in build/guest/ (npm run build:disk). Pulls about 125 MB, no
+#     Docker; cached between runs by the build script's inputs.
 #
-# That tarball is produced automatically by the `build-rootfs` workflow, which
-# rebuilds the image from the committed guest sources (guest-init.sh, the
-# Dockerfile, files/k8s-ready, ...) whenever they change and re-uploads the
-# `rootfs` release asset. This deploy then runs via `workflow_run`, so editing
-# the guest no longer needs a manual rebuild/repackage/upload.
-#
-# First-time / from-scratch setup (also see build-rootfs.yml):
-#   1. cd build/v86-image && ./build-v86-image.sh   # produces public/images/v86-k8s/
-#   2. npm run package:rootfs                        # writes rootfs.tar
-#   3. Upload rootfs.tar as an asset on a GitHub Release (e.g. tag `rootfs`).
-#   4. npm run package:build-inputs                  # writes build-inputs.tar.gz
-#   5. Upload it as the `build-inputs` release asset (the 386 binaries + offline
-#      images CI rebuilds the rootfs from).
-#   6. Settings → Secrets and variables → Actions → Variables: set
-#      ROOTFS_TARBALL_URL and BUILD_INPUTS_URL to those assets' download URLs.
-#   7. Settings → Pages → Source: "GitHub Actions".
+# Setup: Settings → Pages → Source: "GitHub Actions".
 
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
-    # Guest-source changes are handled by build-rootfs.yml, which rebuilds the
-    # rootfs and then triggers this workflow via `workflow_run`. Ignoring those
-    # paths here avoids a first deploy that would ship the stale rootfs.
-    paths-ignore:
-      - build/guest-init.sh
-      - build/v86-image/**
-      - build/pause/**
-  # Re-deploy after the rootfs is rebuilt and republished.
-  workflow_run:
-    workflows: ["Build v86 rootfs"]
-    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -52,42 +30,48 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # When triggered by build-rootfs completing, only deploy if it succeeded.
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install crane and e2fsprogs
+        run: |
+          set -euo pipefail
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y --no-install-recommends e2fsprogs
+
+      # npm ci runs postinstall (scripts/setup-assets.mjs), which downloads
+      # and checks debian.erofs.
       - name: Install dependencies
         run: npm ci
 
-      - name: Fetch v86 rootfs
-        if: ${{ vars.ROOTFS_TARBALL_URL != '' }}
+      - name: Cache k8s disk inputs (k3s, image tarballs)
+        uses: actions/cache@v4
+        with:
+          path: build/.cache
+          key: k8s-disk-${{ hashFiles('build/build-k8s-disk.sh') }}
+
+      - name: Build the k8s disk
+        run: npm run build:disk
+
+      - name: Compute the guest images' cache-busting version
         run: |
           set -euo pipefail
-          mkdir -p public/images
-          echo "Downloading rootfs tarball…"
-          curl -fSL "${{ vars.ROOTFS_TARBALL_URL }}" -o /tmp/rootfs.tar
-          # GNU tar auto-detects compression on extract.
-          tar -C public/images -xf /tmp/rootfs.tar
-          test -f public/images/v86-k8s/fs.json
-
-      - name: Warn if rootfs is missing
-        if: ${{ vars.ROOTFS_TARBALL_URL == '' }}
-        run: echo "::warning::ROOTFS_TARBALL_URL is not set — the site will deploy but the VM cannot boot without the rootfs."
-
-      - name: Compute rootfs cache-busting version
-        run: |
-          set -euo pipefail
-          if [ -f public/images/v86-k8s/fs.json ]; then
-            # Tie the fs.json URL's ?v= token to its content hash so every new
-            # rootfs busts the browser/CDN cache, but identical rebuilds don't.
-            echo "VITE_FS_VERSION=$(sha256sum public/images/v86-k8s/fs.json | cut -c1-12)" >> "$GITHUB_ENV"
-          fi
+          test -f public/images/debian.erofs
+          # The guest reads the images in ranges, so a stale cached copy mixed
+          # with a new one would corrupt the disk: tie their URLs' ?v= token to
+          # their contents.
+          echo "VITE_ASSET_VERSION=$(cat public/images/debian.erofs public/images/k8s.ext4 | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
 
       - name: Build
         env:

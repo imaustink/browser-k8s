@@ -1,75 +1,73 @@
-# Build pipeline: the Kubernetes node disk image
+# build/
 
-This turns a stripped `kube-apiserver` + `kine` into something
-v86 can boot in the browser.
+Builds the **k8s disk** (`public/images/k8s.ext4`): a read-only ext4 image the
+page attaches to the guest and the guest mounts at `/mnt/k8s`. It holds
+everything the cluster needs, so nothing is fetched from the network at run
+time.
 
-```
-fetch-binaries.sh   -> build/bin/{kube-apiserver,kubectl,kine}
-Dockerfile.rootfs   -> Alpine rootfs with everything baked in
-build-image.sh      -> build/rootfs/ (flat tree) and build/k8s-node.img (ext4)
-guest-init.sh       -> runs inside the guest: kine -> apiserver -> kubelet
-```
+| On the disk          | From                                                     |
+| -------------------- | -------------------------------------------------------- |
+| `k3s`                | the k3s release (`linux/arm64`), checked against its SHA-256 |
+| `images/*.tar`       | container images pulled for `linux/arm64` with `crane`   |
+| `bin/k8s-boot`       | [guest/k8s-boot](guest/k8s-boot): starts the cluster     |
+| `bin/k8s-ready`      | [guest/k8s-ready](guest/k8s-ready): waits for it, in the terminal |
+| `bin/web-demo`       | [guest/web-demo](guest/web-demo): deploys the nginx demo |
+| `manifests/`         | [guest/web-demo.yaml](guest/web-demo.yaml)               |
+| `profile.sh`         | [guest/profile.sh](guest/profile.sh): `KUBECONFIG`, `k` alias, completion |
 
-## Quick start
+The other two guest assets are not built here: the kernel comes from the
+`unkernel` npm package, and Debian (`public/images/debian.erofs`, the guest's
+root) from unkernel's GitHub release (`npm run setup`).
 
-```sh
-cd build
-./build-image.sh          # fetches binaries, builds rootfs
-```
-
-Then make the result available to the frontend (one of two ways below).
-
-## Two ways to boot in v86
-
-### A. 9p filesystem (recommended, no disk image to build)
-
-v86 can boot a Linux kernel and mount a **flat filesystem tree** over 9p. This
-skips disk-image creation entirely — you serve `build/rootfs/` plus an
-`fs.json` index and a kernel/initrd.
-
-1. Generate the flat fs + index from `build/rootfs/` using v86's
-   `tools/fs2json.py` and `copy-to-sha256.py`
-   (see <https://github.com/copy/v86/tree/master/tools>).
-2. Serve the resulting `flat/` dir at `/images/k8s/` and `fs.json` alongside.
-3. Configure the frontend:
-   ```sh
-   VITE_IMAGE_TYPE=filesystem
-   VITE_FS_BASE_URL=/images/k8s/
-   VITE_FS_JSON_URL=/images/k8s/fs.json
-   VITE_CMDLINE="console=ttyS0 rw root=host9p rootfstype=9p rootflags=trans=virtio,cache=loose init=/etc/start-k8s"
-   ```
-   You also need a kernel — point `bzimage`/`initrd` at a v86-compatible Linux
-   build (see the v86 image docs).
-
-### B. Raw disk image
-
-`build-image.sh` produces `k8s-node.img` (ext4) when `genext2fs` or
-`mkfs.ext4 -d` is available (Linux host, or run the script inside a Linux
-container on macOS). Copy it into `../public/images/` and set:
+## Build
 
 ```sh
-VITE_IMAGE_TYPE=hda
-VITE_IMAGE_URL=/images/k8s-node.img
-VITE_IMAGE_ASYNC=true     # stream large images via range requests
-VITE_IMAGE_SIZE=<bytes>
+npm run build:disk        # = build/build-k8s-disk.sh [out.ext4]
 ```
 
-## Fast boot with a snapshot
+Needs `curl`, `crane` and `mke2fs` (e2fsprogs 1.43+). No Docker, and it runs
+on Linux or macOS:
 
-Cold-booting kube-apiserver inside v86 takes ~30–60s. Do it once, then capture
-a snapshot so users load in seconds:
+```sh
+go install github.com/google/go-containerregistry/cmd/crane@latest   # or brew install crane
+brew install e2fsprogs                                                # macOS; apt install e2fsprogs on Debian/Ubuntu
+```
 
-1. Boot the image in the browser, wait until `kubectl get nodes` shows
-   `browser-node Ready`.
-2. Click **Save snapshot** in the toolbar — this downloads `preboot.bin`.
-3. Put `preboot.bin` in `../public/` and set `VITE_INITIAL_STATE=/preboot.bin`.
+Downloads are cached in `build/.cache/`. Environment: `K3S_VERSION`, `CRANE`
+(path to crane), `EXTRA_IMAGES` (more image references, space-separated).
 
-Subsequent loads resume from the ready state instead of cold-booting.
+## What happens at boot
 
-## Notes & caveats
+1. The page boots unkernel with Debian as the root and the k8s disk as a
+   second disk, both read lazily over HTTP. The guest has no network device.
+2. It runs `mount -o ro -L k8sdisk /mnt/k8s && /mnt/k8s/bin/k8s-boot` as root.
+3. `k8s-boot` links `k3s` (and `kubectl`, `crictl`, `ctr`, which are k3s
+   itself) into `/usr/local/bin`, adds a dummy interface with a default route
+   (k3s won't start without one), puts k3s's data directory on a tmpfs, links
+   the images into `/var/lib/rancher/k3s/agent/images/` (k3s imports them at
+   start), and starts `k3s server` in the background.
+4. Once the node is Ready it runs `web-demo` and drops `/run/k8s-ready`. The
+   page polls for that file; the terminal's `k8s-ready` waits on it too. If
+   k3s exits, it drops `/run/k8s-failed` instead.
 
-- The cluster runs `--authorization-mode=AlwaysAllow --anonymous-auth=true`.
-  It is single-tenant and browser-local; never expose it as a real cluster.
-- Booting a custom rootfs in v86 still needs a compatible Linux kernel. The
-  v86 project documents how to build/obtain kernels and images:
-  <https://github.com/copy/v86#how-to-build-the-disk-images>.
+Logs in the guest: `/var/log/k8s-boot.log` (the steps) and
+`/var/log/k3s.log` (k3s itself).
+
+## Testing a change
+
+```sh
+npm run build:disk && npm run test:boot
+```
+
+`test:boot` ([scripts/boot-test.mjs](../scripts/boot-test.mjs)) boots the same
+kernel, Debian image and k8s disk in Node, with no network, does what the page
+does, and checks that the node is Ready, the demo answers on its NodePort, and
+a busybox Pod runs. Then reload the page for the real thing.
+
+## Version pins
+
+- k3s: `K3S_VERSION` in [build-k8s-disk.sh](build-k8s-disk.sh). The image list
+  there must include the pause and CoreDNS images that version uses (see
+  `k3s-images.txt` in its release).
+- unkernel (kernel and Debian image): the exact version in
+  [package.json](../package.json). Bumping it changes both.
