@@ -6,7 +6,7 @@ checks their work. Nothing runs on a server: the cluster boots in the
 learner's browser tab, as in the main app.
 
 ```html
-<script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
+<script src="https://browser-k8s.kurpuis.com/embed.js" defer></script>
 
 <k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
 ```
@@ -113,7 +113,7 @@ Use `imagePullPolicy: IfNotPresent` (the default for a tag that isn't `latest`).
 | --- | --- |
 | `src` | the exercise file, relative to the page. Or put it inline: `<script type="text/yaml">…</script>` inside the element (indentation is removed) |
 | `height` | the lab's height: a number of pixels or any CSS length (default `560px`) |
-| `lab` | the lab page, if it isn't `exercise.html` next to `embed.js` (from npm, the default is the hosted lab, https://imaustink.github.io/browser-k8s/exercise.html) |
+| `lab` | the lab page, if it isn't `exercise.html` next to `embed.js` (from npm, the default is the hosted lab, https://browser-k8s.kurpuis.com/exercise.html) |
 
 The page fetches the exercise file and any manifests given by `url`. They're on
 the training site, so they need no CORS.

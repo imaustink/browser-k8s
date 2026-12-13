@@ -11,7 +11,7 @@ server behind it.
 
 ![A three-node cluster booting, with the demo page in the preview](./img/nginx-demo.png)
 
-**▶ Try it live: <a href="https://imaustink.github.io/browser-k8s/" target="_blank">https://imaustink.github.io/browser-k8s/</a>**
+**▶ Try it live: <a href="https://browser-k8s.kurpuis.com/" target="_blank">https://browser-k8s.kurpuis.com/</a>**
 
 > [!IMPORTANT]
 > **Browser support: Chrome or Edge 137+, or Firefox 153+, on a desktop.
@@ -168,7 +168,7 @@ exercise's manifests, shows when it's ready, and checks the learner's work
 with a button.
 
 ```html
-<script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
+<script src="https://browser-k8s.kurpuis.com/embed.js" defer></script>
 <k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
 ```
 
