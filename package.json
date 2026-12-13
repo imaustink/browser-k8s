@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "A real Kubernetes cluster (k3s) running inside a browser tab: Linux compiled to WebAssembly (unkernel), no server.",
   "scripts": {
     "setup": "node scripts/setup-assets.mjs",

@@ -236,3 +236,8 @@ node gets 4 CPUs by default on devices with 8 or more cores (it boots about
 2. Rebuild the disk with `npm run build:disk` and reload the page.
 3. Use it in a Pod by that reference. Keep images small: each one adds to the
    download and to the guest's memory once it runs.
+
+## License
+
+MIT: free to use, change and sell, for education or commercial work. See
+[LICENSE](LICENSE).
