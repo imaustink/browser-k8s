@@ -1,0 +1,90 @@
+# Everything an end-to-end job needs before its test: dependencies, the k8s
+# disk, the built app in dist/ and the Playwright browsers it names. Each
+# e2e job runs this itself, in parallel, so no job waits on another.
+#
+# Caches:
+#   - the finished k8s disk, keyed by its sources. A hit skips Go, crane and
+#     the disk build; only a change under build/ rebuilds it.
+#   - Playwright's browsers, keyed by the lockfile and the browsers named.
+#     They install in the background while the disk and the app build.
+name: Prepare an e2e job
+description: npm ci, the k8s disk, the build, and Playwright browsers
+inputs:
+  browsers:
+    description: Playwright browsers to install, space-separated (chromium firefox webkit)
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+
+    # npm ci runs postinstall, which downloads and checks debian.erofs.
+    - run: npm ci
+      shell: bash
+
+    - name: Restore Playwright's browsers
+      id: browsers
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ inputs.browsers }}
+
+    # In the background, while the disk and the app build: the last step
+    # waits for it.
+    - name: Install Playwright's browsers (in the background)
+      shell: bash
+      run: |
+        # apt waits for its lock instead of failing: on a disk-cache miss,
+        # e2fsprogs installs at the same time.
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99-lock-timeout > /dev/null
+        if [ "${{ steps.browsers.outputs.cache-hit }}" = true ]; then cmd=install-deps; else cmd="install --with-deps"; fi
+        (npx playwright-core $cmd ${{ inputs.browsers }} > /tmp/playwright.log 2>&1; echo $? > /tmp/playwright.done) &
+
+    - name: Restore the k8s disk
+      id: disk
+      uses: actions/cache@v4
+      with:
+        path: public/images/k8s.ext4
+        key: k8s-ext4-${{ hashFiles('build/build-k8s-disk.sh', 'build/guest/**', 'build/tapbridge/**') }}
+
+    - if: steps.disk.outputs.cache-hit != 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version: stable
+        cache: false
+
+    - name: Install crane and e2fsprogs
+      if: steps.disk.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+        sudo apt-get install -y --no-install-recommends e2fsprogs
+
+    - name: Cache the k8s disk's downloads (k3s, image tarballs)
+      if: steps.disk.outputs.cache-hit != 'true'
+      uses: actions/cache@v4
+      with:
+        path: build/.cache
+        key: k8s-disk-${{ hashFiles('build/build-k8s-disk.sh') }}
+
+    - name: Build the k8s disk
+      if: steps.disk.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm run build:disk
+
+    # vite build only: the checks job already typechecks.
+    - name: Build the app
+      shell: bash
+      run: npx vite build
+
+    - name: Wait for Playwright's browsers
+      shell: bash
+      run: |
+        while [ ! -f /tmp/playwright.done ]; do sleep 1; done
+        cat /tmp/playwright.log
+        exit "$(cat /tmp/playwright.done)"

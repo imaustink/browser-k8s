@@ -9,7 +9,8 @@
 //   and Validate passes. CHROME=/path/to/chrome to use a real Chrome.
 // firefox: the lab offers its own window; the test opens it and waits for ready.
 // isolated: the host sends COOP/COEP and the lab real headers, so the lab runs
-//   inline in Firefox and WebKit too.
+//   inline in Firefox and WebKit too (isolated-firefox, isolated-webkit: one
+//   of them).
 //
 // It starts its own servers on ports 8150-8153.
 
@@ -168,10 +169,10 @@ const run = async (label, fn) => {
 try {
   if (engines.includes("chromium")) await run("chromium", () => inline("chromium", chromium, "http://127.0.0.1:8150/", { solve: true }));
   if (engines.includes("firefox")) await run("firefox", () => fallback("http://127.0.0.1:8150/"));
-  if (engines.includes("isolated")) {
+  if (engines.includes("isolated") || engines.includes("isolated-firefox"))
     await run("isolated firefox", () => inline("isolated firefox", firefox, "http://127.0.0.1:8152/", { solve: false }));
+  if (engines.includes("isolated") || engines.includes("isolated-webkit"))
     await run("isolated webkit", () => inline("isolated webkit", webkit, "http://127.0.0.1:8152/", { solve: false }));
-  }
 } finally {
   for (const s of servers) s.close();
   for (const l of labs) l.kill();
