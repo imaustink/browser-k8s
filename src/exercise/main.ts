@@ -182,8 +182,7 @@ function fail(stepId: string | null, message: string): void {
 // Whether this page loaded through the service worker, and so with the
 // headers it adds. exercise.html records it before anything else runs: when
 // the worker activates it claims the page (clients.claim), which sets
-// controller without the page having the headers, and that can happen before
-// this module runs.
+// controller without the page having the headers.
 declare global {
   interface Window {
     labLoadedThroughWorker?: boolean;
@@ -211,41 +210,50 @@ const session = {
 };
 
 /**
- * On a first visit, waits for the service worker to activate, then reloads
- * this page so it loads through the worker, with its headers,
- * and is isolated. The worker's own script reloads only if the worker is
- * active by the time it registers, which over a real network it often
- * isn't. It waits until the worker has finished activating: a reload while
- * it's still activating can miss it.
+ * On a first visit the page didn't load through the service worker
+ * (coi-serviceworker.js), so it lacks the headers that isolate it. This
+ * waits, by the worker's own state events, until the worker has activated,
+ * then reloads the page once: from then on its navigations go through the
+ * worker. The lab is the only one that reloads (exercise.html turns off the
+ * worker script's own reload), so there's one path and no timing to it.
  *
  * Returns, so the lab shows its fallback, when the page did load through the
- * worker (then the browser can't isolate it here), there's no worker, it
- * never activates (15 s), or the lab has reloaded twice already.
+ * worker (the browser can't isolate it here), there's no worker or it fails
+ * to install, or the lab has already reloaded once.
  */
 async function swSettled(): Promise<void> {
-  const sw = navigator.serviceWorker;
-  if (!sw || !isSecureContext || loadedThroughWorker) return;
-  const reloads = Number(session.get(RELOADED) ?? 0);
-  if (reloads >= 2) return;
-  if (!(await workerActivated(sw, 15000))) return;
-  session.set(RELOADED, String(reloads + 1));
+  if (!navigator.serviceWorker || !isSecureContext || loadedThroughWorker || session.get(RELOADED)) return;
+  console.info("lab: waiting for the service worker to activate, then reloading through it");
+  if (!(await workerActivated())) return;
+  session.set(RELOADED, "1");
   location.reload();
   await new Promise(() => {}); // the reload ends this page
 }
 
 /**
- * Waits until this page's service worker has finished activating: from then
- * on, a navigation goes through it, whether or not it has claimed this page.
- * (ready resolves while it's still activating, and controllerchange only
- * fires if it claims this page, which it may not for a page that loaded
- * while it was installing.)
+ * Registers the page's service worker (the same registration its script
+ * makes; registering again returns it) and resolves true once a worker of it
+ * is activated, false if it fails or becomes redundant.
  */
-async function workerActivated(sw: ServiceWorkerContainer, timeoutMs: number): Promise<boolean> {
-  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(250)) {
-    const registration = await sw.getRegistration();
-    if (registration?.active?.state === "activated") return true;
+async function workerActivated(): Promise<boolean> {
+  const script = document.querySelector<HTMLScriptElement>('script[src*="coi-serviceworker"]');
+  if (!script) return false;
+  let registration: ServiceWorkerRegistration;
+  try {
+    registration = await navigator.serviceWorker.register(script.src);
+  } catch {
+    return false;
   }
-  return false;
+  const worker = registration.active ?? registration.waiting ?? registration.installing;
+  if (!worker) return false;
+  return new Promise((resolve) => {
+    const settle = () => {
+      if (worker.state === "activated") resolve(true);
+      else if (worker.state === "redundant") resolve(false);
+    };
+    worker.addEventListener("statechange", settle);
+    settle();
+  });
 }
 
 function showFallback(title: string, text: string, src: Source | null): void {

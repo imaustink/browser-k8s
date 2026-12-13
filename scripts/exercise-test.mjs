@@ -7,6 +7,8 @@
 // chromium: the lab runs inline (Document-Isolation-Policy via the service
 //   worker); Validate fails, the test solves the exercise in the terminal,
 //   and Validate passes. CHROME=/path/to/chrome to use a real Chrome.
+//   ORDER=lab-first (default) or worker-first forces which side of a first
+//   visit finishes first: the lab's start, or the service worker's install.
 // firefox: the lab offers its own window; the test opens it and waits for ready.
 // isolated: the host sends COOP/COEP and the lab real headers, so the lab runs
 //   inline in Firefox and WebKit too (isolated-firefox, isolated-webkit: one
@@ -101,16 +103,42 @@ async function inline(name, launcher, hostUrl, { solve }) {
     page.on("console", (m) => {
       if (m.type() !== "debug") consoleLines.push(`  ${m.type()}: ${m.text().slice(0, 300)}`);
     });
-    // Over a real network the service worker and the lab's script arrive in
-    // either order. SLOW=worker (default) fetches the worker slowly, SLOW=lab
-    // the lab's module: the worker then activates and claims the page before
-    // the module runs. Either way the lab must reach ready.
-    const slow = process.env.SLOW ?? "worker";
-    let swFetches = 0;
-    await page.context().route(slow === "lab" ? "**/assets/exercise-*.js" : "**/coi-serviceworker.js", async (route) => {
-      if (slow === "lab" || swFetches++) await new Promise((r) => setTimeout(r, 4000));
-      await route.continue();
-    });
+    // On a first visit the service worker installs while the lab starts, and
+    // over a real network either can finish first. ORDER picks one, by
+    // holding a download until the other side has got there (no timers):
+    //   lab-first (default): the worker's script is held until the lab says
+    //     it's waiting for the worker, so the lab decides first.
+    //   worker-first: the lab's module is held until the worker has
+    //     activated, so the worker claims the page before the lab runs.
+    // Either way the lab must reach ready, without saying unsupported.
+    const order = process.env.ORDER ?? "lab-first";
+    let gated = false; // the order really was forced: checked once the lab is ready
+    if (order === "lab-first") {
+      const labWaiting = new Promise((resolve) => page.on("console", (m) => m.text().startsWith("lab: waiting for the service worker") && resolve()));
+      let fetches = 0;
+      await page.context().route("**/coi-serviceworker.js", async (route) => {
+        // The first fetch is the page's <script>; the next ones install the worker.
+        if (fetches++) {
+          await labWaiting;
+          gated = true;
+        }
+        await route.continue();
+      });
+    } else {
+      let held = false;
+      await page.context().route("**/assets/exercise-*.js", async (route) => {
+        if (!held) {
+          held = true;
+          await route.request().frame().evaluate(async () => {
+            const registration = await navigator.serviceWorker.ready;
+            const worker = registration.active;
+            if (worker.state !== "activated") await new Promise((r) => worker.addEventListener("statechange", () => worker.state === "activated" && r()));
+          });
+          gated = true;
+        }
+        await route.continue();
+      });
+    }
     await page.goto(hostUrl);
     const s = await waitFor(page, ["ready", "failed", "unsupported"], 300);
     if (s !== "ready")
@@ -119,7 +147,8 @@ async function inline(name, launcher, hostUrl, { solve }) {
     // must not hear "unsupported" on the way.
     const states = (await page.evaluate(() => events)).filter(([t]) => t === "k8s-exercise-status").map(([, d]) => d.state);
     if (states.includes("unsupported")) throw new Error(`the lab said unsupported before it was ready: ${states.join(", ")}`);
-    log(`${name}: the lab is ready inline`);
+    if (name === "chromium" && !gated) throw new Error(`${order}: the test never forced that order (its gate didn't run)`);
+    log(`${name}: the lab is ready inline (${name === "chromium" ? order : "isolated"})`);
     const before = await validate(page);
     if (before.passed || before.failed !== 3) throw new Error(`before solving, expected 3 failed checks: ${JSON.stringify(before)}`);
     log(`${name}: Validate fails before solving (${before.failed} of ${before.total} failed)`);

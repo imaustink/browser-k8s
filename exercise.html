@@ -12,11 +12,14 @@
       Document-Isolation-Policy, which isolates it inside an iframe on any
       site (Chrome and Edge).
     -->
-    <!-- Whether this page loaded through the service worker, recorded before
-         anything else runs: the worker can activate and claim the page before
-         the lab's module runs, and claiming sets controller without the page
-         having the worker's headers (src/exercise/main.ts). -->
-    <script>window.labLoadedThroughWorker = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);</script>
+    <!-- Before the worker's script: whether this page loaded through the
+         worker, which the worker can't tell later (it claims the page when it
+         activates); and the worker's script doesn't reload the lab: the lab
+         does, once the worker has activated (src/exercise/main.ts). -->
+    <script>
+      window.labLoadedThroughWorker = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+      window.coi = { doReload: function () {} };
+    </script>
     <script src="/coi-serviceworker.js"></script>
   </head>
   <body>
