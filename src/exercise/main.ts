@@ -179,6 +179,15 @@ function fail(stepId: string | null, message: string): void {
 
 // ---- When this browser can't run the cluster here --------------------------------
 
+/** Resolves once the service worker controls this page, or after 15 s if it never does. A reload it starts ends the wait. */
+async function swSettled(): Promise<void> {
+  const sw = navigator.serviceWorker;
+  if (!sw || !isSecureContext || sw.controller) return;
+  await Promise.race([sw.ready, sleep(15000)]);
+  // It reloads as soon as it's active; this is only reached if it didn't.
+  await sleep(1500);
+}
+
 function showFallback(title: string, text: string, src: Source | null): void {
   $<HTMLDivElement>("setup").hidden = true;
   $<HTMLDivElement>("fallback").hidden = false;
@@ -286,9 +295,12 @@ async function main(): Promise<void> {
   if (!support.ok) {
     const jspi = !support.problems.every((p) => /cross-origin isolated/.test(p));
     if (jspi) return showFallback(support.title, support.detail, null);
-    // Not isolated. In an iframe the service worker may be about to reload the
-    // page with the headers that fix that; give it a moment.
-    await sleep(2500);
+    // Not isolated. On a first visit the service worker (coi-serviceworker.js)
+    // is still installing, and reloads this page with the headers that fix
+    // that once it is: wait for it, so a training site doesn't see
+    // "unsupported" for a page about to work. Once it controls the page and
+    // the page still isn't isolated, the browser can't do it here.
+    await swSettled();
     return showFallback(
       "Open the lab in its own window",
       "This browser can only run the cluster in its own window here (Chrome and Edge can run it right on this page). " +

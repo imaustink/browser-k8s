@@ -95,9 +95,20 @@ async function inline(name, launcher, hostUrl, { solve }) {
   const browser = await launcher.launch(name === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
   try {
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    // Fetch the service worker slowly, as over a real network: the lab must
+    // wait for it to install, not give up.
+    let swFetches = 0;
+    await page.context().route("**/coi-serviceworker.js", async (route) => {
+      if (swFetches++) await new Promise((r) => setTimeout(r, 4000));
+      await route.continue();
+    });
     await page.goto(hostUrl);
     const s = await waitFor(page, ["ready", "failed", "unsupported"], 300);
     if (s !== "ready") throw new Error(`the lab is ${s}: ${JSON.stringify((await page.evaluate(() => events)).at(-1))}`);
+    // A first visit installs the service worker and reloads the lab: the page
+    // must not hear "unsupported" on the way.
+    const states = (await page.evaluate(() => events)).filter(([t]) => t === "k8s-exercise-status").map(([, d]) => d.state);
+    if (states.includes("unsupported")) throw new Error(`the lab said unsupported before it was ready: ${states.join(", ")}`);
     log(`${name}: the lab is ready inline`);
     const before = await validate(page);
     if (before.passed || before.failed !== 3) throw new Error(`before solving, expected 3 failed checks: ${JSON.stringify(before)}`);
