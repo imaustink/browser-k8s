@@ -1,7 +1,7 @@
 /*
  * browser-k8s exercises: a Kubernetes lab on any web page.
  *
- *   <script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
+ *   <script src="https://browser-k8s.kurpuis.com/embed.js" defer></script>
  *
  *   <k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
  *

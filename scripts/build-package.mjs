@@ -6,7 +6,7 @@
 //   node scripts/build-package.mjs [lab URL]
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 
-export const HOSTED_LAB = "https://imaustink.github.io/browser-k8s/exercise.html";
+export const HOSTED_LAB = "https://browser-k8s.kurpuis.com/exercise.html";
 
 export function packageEmbed(source, lab = HOSTED_LAB) {
   const lines = source.split("\n");

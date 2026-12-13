@@ -63,7 +63,7 @@ command (`run`). The full format is in
 | --- | --- |
 | `src` | the exercise file, relative to the page (or put it inline) |
 | `height` | pixels or any CSS length (default `560px`) |
-| `lab` | the lab page (default: the hosted lab, `https://imaustink.github.io/browser-k8s/exercise.html`) |
+| `lab` | the lab page (default: the hosted lab, `https://browser-k8s.kurpuis.com/exercise.html`) |
 
 | Event | `detail` |
 | --- | --- |
