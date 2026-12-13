@@ -1,0 +1,62 @@
+# Publishes the npm package (browser-k8s, packages/browser-k8s/) when a
+# version tag is pushed. npm trusts this workflow through trusted publishing
+# (OIDC): no npm token is stored anywhere, and npm adds provenance, linking
+# each version to the commit and run that built it.
+#
+# To release:
+#   1. Set "version" in packages/browser-k8s/package.json (e.g. 0.2.0) and
+#      merge that to main.
+#   2. Tag that commit vX.Y.Z and push the tag:
+#        git tag v0.2.0 && git push origin v0.2.0
+#
+# The tag must match the package's version, or nothing is published.
+#
+# npm's side (npmjs.com → browser-k8s → Settings → Trusted publishing):
+# GitHub Actions, imaustink/browser-k8s, workflow release.yml, no environment.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write # trusted publishing: npm checks this run's OIDC token
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+
+      - name: Check the tag against the package's version
+        run: |
+          version="$(node -p 'require("./packages/browser-k8s/package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match packages/browser-k8s/package.json ($version)"
+            exit 1
+          fi
+
+      # No postinstall: it downloads the guest images, which the package
+      # doesn't need.
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+
+      # prepack builds embed.js (with the hosted lab) and copies the LICENSE in.
+      - name: Publish to npm
+        working-directory: packages/browser-k8s
+        run: npm publish --access public
