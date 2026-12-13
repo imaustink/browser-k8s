@@ -1,13 +1,19 @@
 #!/bin/sh
 # Smoke test: deploy nginx (an image baked into the k8s disk, so it runs with
 # no network) with a NodePort Service on 30080, wait for it, and show where it
-# landed. Re-runnable: kubectl apply is idempotent.
+# landed. Re-runnable: kubectl apply is idempotent. WEB_REPLICAS (default 1):
+# how many nginx Pods; k8s-boot passes the number of nodes, so the scheduler
+# spreads them over the nodes.
 set -e
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 MANIFEST=/etc/kubernetes/demo/web-demo.yaml
 
+PAGE=/etc/kubernetes/demo/web-demo.html
+
 echo "[web-demo] applying $MANIFEST"
+kubectl create configmap web-demo-page --from-file=index.html="$PAGE" --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f "$MANIFEST"
+[ "${WEB_REPLICAS:-1}" = 1 ] || kubectl scale deployment/web --replicas="$WEB_REPLICAS"
 echo "[web-demo] waiting for the deployment to become available"
 if kubectl rollout status deployment/web --timeout=180s >/dev/null; then
 	echo "[web-demo] deployment is available"

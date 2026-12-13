@@ -8,8 +8,10 @@
 #   images/*.tar         offline container images k3s imports at start
 #   bin/, manifests/,    the boot script, k8s-ready, web-demo and its
 #   profile.sh           manifest, the shell profile (build/guest/)
+#   bin/tapbridge        the guest side of the network between nodes
+#                        (build/tapbridge, Go)
 #
-# Needs: curl, sha256sum (or shasum), crane (go-containerregistry), mke2fs
+# Needs: curl, sha256sum (or shasum), crane (go-containerregistry), go, mke2fs
 # (e2fsprogs >= 1.43, for -d). Runs on Linux and macOS; no Docker.
 #
 #   build/build-k8s-disk.sh [out.ext4]        default public/images/k8s.ext4
@@ -39,6 +41,7 @@ IMAGES=(
 
 command -v "$CRANE" >/dev/null || { echo "crane not found: go install github.com/google/go-containerregistry/cmd/crane@latest (or set CRANE)" >&2; exit 1; }
 MKE2FS="$(command -v mke2fs || ls /opt/homebrew/opt/e2fsprogs/sbin/mke2fs /usr/local/opt/e2fsprogs/sbin/mke2fs 2>/dev/null | head -n 1 || true)"
+command -v go >/dev/null || { echo "go not found (it builds tapbridge, the guest side of the nodes' network)" >&2; exit 1; }
 [ -x "$MKE2FS" ] || { echo "mke2fs not found (e2fsprogs: apt install e2fsprogs / brew install e2fsprogs)" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
@@ -73,8 +76,10 @@ for ref in "${IMAGES[@]}"; do
 	cp "$tar" "$stage/images/$name.tar"
 done
 
+echo "building tapbridge (linux/arm64)"
+(cd "$root/build/tapbridge" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$stage/bin/tapbridge" .)
 install -m 755 "$root/build/guest/k8s-boot" "$root/build/guest/k8s-ready" "$root/build/guest/web-demo" "$stage/bin/"
-install -m 644 "$root/build/guest/web-demo.yaml" "$stage/manifests/"
+install -m 644 "$root/build/guest/web-demo.yaml" "$root/build/guest/web-demo.html" "$stage/manifests/"
 install -m 644 "$root/build/guest/profile.sh" "$stage/"
 echo "$K3S_VERSION" > "$stage/k3s-version"
 

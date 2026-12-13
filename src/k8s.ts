@@ -1,7 +1,8 @@
 import { createKernel, loadKernelModule, type Pty } from "unkernel";
-import type { BootConfig } from "./config";
+import type { Assets, NodeRole, NodeSpec } from "./config";
+import { FrameSwitch } from "./net/switch";
 
-/** The running guest: unkernel's kernel handle (a worker-backed kernel). */
+/** A running guest: unkernel's kernel handle (a worker-backed kernel). */
 export type Guest = Awaited<ReturnType<typeof createKernel>>;
 
 export interface HttpResult {
@@ -11,87 +12,219 @@ export interface HttpResult {
   text: string;
 }
 
-export interface Cluster {
-  guest: Guest;
-  /** The memory the guest actually got (smaller if the browser refused the request). */
+/** booting: the VM is starting; starting: k3s is; ready: the node is Ready (the first node: the whole cluster). */
+export type NodeState = "booting" | "starting" | "ready" | "failed";
+
+export interface ClusterNode {
+  name: string;
+  role: NodeRole;
+  cpus: number;
+  /** What the launcher asked for. */
+  requestedMiB: number;
+  /** What the guest got (smaller if the browser refused the request). */
   memoryMiB: number;
-  /** Resolves true once the node is Ready and the demo is deployed, false if k3s failed. */
+  /** The node's address on the cluster network. */
+  ip: string;
+  state: NodeState;
+  /** Set once the VM is up. */
+  guest?: Guest;
+}
+
+export interface Cluster {
+  nodes: ClusterNode[];
+  /** Resolves true once every node is Ready and the demo is deployed, false if k3s failed. */
   ready: Promise<boolean>;
-  /** A login shell on its own pty, as root. */
-  spawnShell(cols: number, rows: number): Promise<Pty>;
-  /** An HTTP GET from inside the guest (the node), so Pod and Service IPs work. */
+  /** The switch between the nodes (frame counts, for the curious). */
+  network: FrameSwitch;
+  /** A login shell on its own pty on `node`, as root. Waits for the node's VM. */
+  spawnShell(node: ClusterNode, cols: number, rows: number): Promise<Pty>;
+  /** An HTTP GET from inside the first control-plane node, so Pod and Service IPs work. */
   httpGet(url: string, timeoutMs?: number): Promise<HttpResult>;
 }
 
+export interface BootEvents {
+  /** Progress before the nodes exist (downloading the kernel). */
+  onStatus(text: string): void;
+  /** A node's state or memory changed. */
+  onNode(node: ClusterNode): void;
+}
+
+/** The vsock port the guest's tapbridge connects to (k8s-boot's K8S_PORT). */
+const BRIDGE_PORT = 5555;
+const NETWORK = "10.99.0";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Names and addresses: control-plane nodes first, the first at 10.99.0.1. */
+export function planNodes(specs: NodeSpec[]): ClusterNode[] {
+  const ordered = [...specs.filter((n) => n.role === "server"), ...specs.filter((n) => n.role === "agent")];
+  let cp = 0;
+  let wk = 0;
+  return ordered.map((n, i) => ({
+    name: n.role === "server" ? `control-plane-${++cp}` : `worker-${++wk}`,
+    role: n.role,
+    cpus: n.cpus,
+    requestedMiB: n.memoryMiB,
+    memoryMiB: n.memoryMiB,
+    ip: `${NETWORK}.${i + 1}`,
+    state: "booting",
+  }));
+}
+
 /**
- * Boot the guest and start Kubernetes in it.
+ * Boot the cluster: one unkernel instance per node, all in this tab.
  *
- * unkernel runs a real Linux kernel compiled to WebAssembly. We give it the
- * bundled SMP kernel (k3s needs the cpuset cgroup controller, which only the
- * SMP kernel has), Debian as the read-only root, and the k8s disk with k3s and
- * the offline images. There is no network device: nothing leaves the tab.
- * Both images are read lazily over HTTP (Range requests), so only the blocks
- * the guest touches are downloaded.
+ * unkernel runs a real Linux kernel compiled to WebAssembly. Each node gets
+ * the bundled SMP kernel (k3s needs the cpuset cgroup controller, which only
+ * the SMP kernel has), Debian as its read-only root, and the k8s disk with k3s
+ * and the offline images. Both images are read lazily over HTTP (Range
+ * requests), and the browser's cache shares them between the nodes.
  *
- * Resolves once k3s is starting (build/guest/k8s-boot runs in the background
- * and drops /run/k8s-ready when the node is Ready and the demo is deployed).
+ * The nodes' network is the page: in each guest, tapbridge connects a tap0
+ * device to the page over vsock, and a FrameSwitch here forwards Ethernet
+ * frames between them. Nothing leaves the tab.
+ *
+ * Resolves once every VM is up and k3s is starting in it; `ready` follows.
  */
-export async function bootCluster(cfg: BootConfig, onStatus: (text: string) => void): Promise<Cluster> {
-  onStatus("downloading kernel…");
-  const kernel = await loadKernelModule(cfg.kernelUrl, {
+export interface BootOptions {
+  /** Deploy the nginx demo on the first node once the cluster is up (default true). */
+  demo?: boolean;
+}
+
+export async function bootCluster(specs: NodeSpec[], files: Assets, events: BootEvents, options: BootOptions = {}): Promise<Cluster> {
+  const nodes = planNodes(specs);
+  const network = new FrameSwitch();
+  const servers = nodes.filter((n) => n.role === "server");
+  const first = nodes[0];
+
+  events.onStatus("downloading kernel…");
+  const kernel = await loadKernelModule(files.kernelUrl, {
     smp: true,
     onProgress: (p) => {
-      if (p.total) onStatus(`downloading kernel ${Math.floor((p.loaded / p.total) * 100)}%`);
+      if (p.total) events.onStatus(`downloading kernel ${Math.floor((p.loaded / p.total) * 100)}%`);
     },
   });
 
-  onStatus("booting Linux…");
-  const guest = await createKernel({
-    kernel,
-    worker: true,
-    cpus: cfg.cpus,
-    memoryMiB: cfg.memoryMiB,
-    memoryFallbackMiB: cfg.memoryFallbackMiB,
-    // GitHub Pages' edge nodes disagree on ETags, so check ranges by size only;
-    // the URLs carry a content hash instead (config.ts).
-    distro: { kind: "http", url: cfg.distroUrl, readOnly: true, ignoreValidator: true },
-    disks: [{ kind: "http", url: cfg.diskUrl, readOnly: true, ignoreValidator: true, prefetch: false }],
-    log: (msg) => console.debug(msg),
-  });
-  // The guest's console carries the kernel log and init's output; keep it in
-  // devtools rather than the terminal, which gets its own login shell.
-  guest.onOutput((bytes) => console.debug("[guest]", new TextDecoder().decode(bytes).trimEnd()));
+  events.onStatus(nodes.length === 1 ? "booting Linux…" : `booting ${nodes.length} nodes…`);
+  const guestUp = new Map<ClusterNode, Promise<Guest>>();
+  for (const [i, node] of nodes.entries()) {
+    guestUp.set(
+      node,
+      (async () => {
+        const guest = await createKernel({
+          kernel,
+          worker: true,
+          cpus: node.cpus,
+          memoryMiB: node.requestedMiB,
+          memoryFallbackMiB: [1536, 1024].filter((m) => m < node.requestedMiB),
+          // GitHub Pages' edge nodes disagree on ETags, so check ranges by size
+          // only; the URLs carry a content hash instead (config.ts).
+          distro: { kind: "http", url: files.distroUrl, readOnly: true, ignoreValidator: true },
+          disks: [{ kind: "http", url: files.diskUrl, readOnly: true, ignoreValidator: true, prefetch: false }],
+          log: (msg) => console.debug(`[${node.name}]`, msg),
+        });
+        // The guest's console carries the kernel log and init's output; keep it
+        // in devtools rather than the terminal, which gets its own login shell.
+        guest.onOutput((bytes) => console.debug(`[${node.name}]`, new TextDecoder().decode(bytes).trimEnd()));
+        node.guest = guest;
+        node.memoryMiB = guest.memoryMiB;
+        if (!guest.vsock) throw new Error(`${node.name}: no vsock`);
+        guest.vsock.listen(BRIDGE_PORT, (conn) => void network.attach(node.name, conn));
 
-  onStatus("starting Kubernetes…");
-  // exec() waits for the guest's terminal server, so this also waits for init.
-  const boot = await guest.exec(
-    "sh",
-    ["-c", "mkdir -p /mnt/k8s && { mountpoint -q /mnt/k8s || mount -o ro -L k8sdisk /mnt/k8s; } && exec /mnt/k8s/bin/k8s-boot"],
-    { user: "root" },
-  );
-  if (boot.exitCode !== 0) {
-    throw new Error(`k8s-boot failed (exit ${boot.exitCode}):\n${boot.stdout}${boot.stderr}`);
+        // A joining control-plane node waits for the one before it (etcd adds
+        // one member at a time).
+        const prev = node.role === "server" && i > 0 ? nodes[i - 1].ip : first.ip;
+        const env: Record<string, string> = {
+          K8S_NODE: node.name,
+          K8S_ROLE: node.role,
+          K8S_IP: node.ip,
+          K8S_SERVER: first.ip,
+          K8S_AFTER: prev,
+          K8S_NODES: String(nodes.length),
+          K8S_ETCD: servers.length > 1 ? "1" : "0",
+          K8S_PORT: String(BRIDGE_PORT),
+          ...(options.demo === false ? { K8S_DEMO: "0" } : {}),
+        };
+        // exec() waits for the guest's terminal server, so this also waits for init.
+        const boot = await guest.exec(
+          "sh",
+          ["-c", "mkdir -p /mnt/k8s && { mountpoint -q /mnt/k8s || mount -o ro -L k8sdisk /mnt/k8s; } && exec /mnt/k8s/bin/k8s-boot"],
+          { user: "root", env },
+        );
+        if (boot.exitCode !== 0) {
+          throw new Error(`${node.name}: k8s-boot failed (exit ${boot.exitCode}):\n${boot.stdout}${boot.stderr}`);
+        }
+        node.state = "starting";
+        events.onNode(node);
+        return guest;
+      })(),
+    );
   }
+  await Promise.all(guestUp.values());
 
+  const firstGuest = first.guest as Guest;
+  const workers = nodes.filter((n) => n.role === "agent");
+  if (workers.length) void shareKubeconfig(firstGuest, first.ip, workers);
+
+  const ready = watchNodes(nodes, events).then(() => first.state === "ready");
   return {
-    guest,
-    memoryMiB: guest.memoryMiB,
-    ready: waitReady(guest),
-    spawnShell: (cols, rows) =>
-      guest.spawn("bash", ["-l"], { user: "root", cwd: "/root", cols, rows, env: { TERM: "xterm-256color" } }),
-    httpGet: (url, timeoutMs = 5000) => httpGet(guest, url, timeoutMs),
+    nodes,
+    ready,
+    network,
+    spawnShell: async (node, cols, rows) => {
+      const guest = await (guestUp.get(node) as Promise<Guest>);
+      return guest.spawn("bash", ["-l"], { user: "root", cwd: "/root", cols, rows, env: { TERM: "xterm-256color" } });
+    },
+    httpGet: (url, timeoutMs = 5000) => httpGet(firstGuest, url, timeoutMs),
   };
 }
 
-/** Poll for k8s-boot's sentinels: /run/k8s-ready, or /run/k8s-failed. */
-async function waitReady(guest: Guest): Promise<boolean> {
+/**
+ * Workers have no admin kubeconfig (k3s agents only get the kubelet's), so
+ * copy the first control-plane node's to them once it exists, pointed at its
+ * cluster address: kubectl then works in every node's shell, and k8s-boot on
+ * a worker uses it to see when its node is Ready.
+ */
+async function shareKubeconfig(first: Guest, firstIp: string, workers: ClusterNode[]): Promise<void> {
+  let kubeconfig = "";
+  while (!/server:/.test(kubeconfig)) {
+    const r = await first.exec("cat", ["/etc/rancher/k3s/k3s.yaml"], { user: "root" }).catch(() => undefined);
+    kubeconfig = r?.exitCode === 0 ? r.stdout : "";
+    if (!/server:/.test(kubeconfig)) await sleep(2000);
+  }
+  const copy = kubeconfig.replace("https://127.0.0.1:6443", `https://${firstIp}:6443`);
+  await Promise.all(
+    workers.map((n) =>
+      n.guest?.exec("sh", ["-c", "mkdir -p /etc/rancher/k3s && cat > /etc/rancher/k3s/k3s.yaml && chmod 644 /etc/rancher/k3s/k3s.yaml"], {
+        user: "root",
+        input: copy,
+      }),
+    ),
+  );
+}
+
+/**
+ * Poll every node for k8s-boot's sentinels (/run/k8s-ready, /run/k8s-failed)
+ * until the first control-plane node, which waits for all the others and then
+ * deploys the demo, is done.
+ */
+async function watchNodes(nodes: ClusterNode[], events: BootEvents): Promise<void> {
+  const first = nodes[0];
   for (;;) {
-    const r = await guest.exec("sh", ["-c", "test -e /run/k8s-ready && exit 0; test -e /run/k8s-failed && exit 3; exit 1"], {
-      user: "root",
-    });
-    if (r.exitCode === 0) return true;
-    if (r.exitCode === 3) return false;
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    await Promise.all(
+      nodes
+        .filter((n) => n.state === "starting" && n.guest)
+        .map(async (n) => {
+          const r = await (n.guest as Guest)
+            .exec("sh", ["-c", "test -e /run/k8s-ready && exit 0; test -e /run/k8s-failed && exit 3; exit 1"], { user: "root" })
+            .catch(() => undefined);
+          if (r?.exitCode === 0) n.state = "ready";
+          else if (r?.exitCode === 3) n.state = "failed";
+          else return;
+          events.onNode(n);
+        }),
+    );
+    if (first.state === "ready" || first.state === "failed") return;
+    await sleep(3000);
   }
 }
 

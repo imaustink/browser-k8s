@@ -15,6 +15,9 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../dist", import.meta.url));
 const port = Number(process.env.PORT) || 8080;
+// HEADERS=none serves without the isolation headers, like GitHub Pages: the
+// service worker (coi-serviceworker.js) has to provide them.
+const isolate = process.env.HEADERS !== "none";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -29,8 +32,15 @@ const MIME = {
 };
 
 const server = createServer(async (req, res) => {
-  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-  res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+  if (isolate) {
+    // The same as public/_headers: CORP lets an isolated site embed the
+    // exercise lab, and Document-Isolation-Policy isolates the lab inside an
+    // iframe on a site that isn't (Chrome, Edge).
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Document-Isolation-Policy", "isolate-and-require-corp");
+  }
 
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -83,5 +93,5 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, () => {
   console.log(`browser-k8s serving ${root} on http://localhost:${port}`);
-  console.log("COOP/COEP headers enabled (cross-origin isolated); Range requests supported.");
+  console.log(isolate ? "Isolation headers enabled (cross-origin isolated); Range requests supported." : "No isolation headers (like GitHub Pages); Range requests supported.");
 });

@@ -14,24 +14,125 @@ const asset = (path: string): string =>
 const version = import.meta.env.VITE_ASSET_VERSION as string | undefined;
 const versioned = (url: string): string => (version ? `${url}?v=${encodeURIComponent(version)}` : url);
 
-/** Guest memory: default, and the range `?mem=` may pick from. */
-export const MEMORY_DEFAULT_MIB = 2048;
-export const MEMORY_MIN_MIB = 1024;
-/** The bundled (lowered) kernel addresses at most 4 GiB. */
-export const MEMORY_MAX_MIB = 4096;
-
-export interface BootConfig {
+export interface Assets {
   /** The unkernel bundle: kernel, base initramfs and the patch to the SMP kernel. */
   kernelUrl: string;
-  /** Debian (unkernel's image): the guest's read-only root, under an in-memory overlay. */
+  /** Debian (unkernel's image): each node's read-only root, under an in-memory overlay. */
   distroUrl: string;
   /** The k8s disk (build/build-k8s-disk.sh): k3s, offline images, boot scripts. */
   diskUrl: string;
-  memoryMiB: number;
-  /** Smaller sizes to try if the browser cannot reserve memoryMiB. */
-  memoryFallbackMiB: number[];
+}
+
+export function assets(): Assets {
+  return {
+    // Vite copies the package's kernel into assets/ under a content hash.
+    kernelUrl: bundledKernelUrl.href,
+    distroUrl: versioned(asset("/images/debian.erofs")),
+    diskUrl: versioned(asset("/images/k8s.ext4")),
+  };
+}
+
+// --- The cluster ----------------------------------------------------------------
+// Every node is its own unkernel instance (its own Linux kernel, CPUs and
+// memory) in this tab; src/k8s.ts boots them and joins them over a switch.
+
+/** server: a control-plane node (k3s server; it runs Pods too). agent: a worker. */
+export type NodeRole = "server" | "agent";
+
+export interface NodeSpec {
+  role: NodeRole;
   /** k3s needs the SMP kernel (cpuset cgroup controller), so at least 2. */
   cpus: number;
+  memoryMiB: number;
+}
+
+export const MAX_NODES = 6;
+export const CPU_CHOICES = [2, 3, 4, 6, 8];
+/** The bundled (lowered) kernel addresses at most 4 GiB; a control-plane node needs more than a worker. */
+export const MEMORY_CHOICES: Record<NodeRole, number[]> = {
+  server: [1536, 2048, 3072, 4096],
+  agent: [1024, 1536, 2048, 3072, 4096],
+};
+
+/** What the browser says about the device (deviceMemory: Chromium only, rounded, at most 8). */
+export function hostInfo(): { cores?: number; memoryGiB?: number } {
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  return { cores: navigator.hardwareConcurrency || undefined, memoryGiB: nav.deviceMemory };
+}
+
+/** CPUs for a node of a cluster of `nodes`: 4 helps a lone node boot faster (and 8 adds little), if the device has cores to spare. */
+function defaultCpus(nodes: number): number {
+  const cores = hostInfo().cores ?? 4;
+  return nodes === 1 && cores >= 8 ? 4 : 2;
+}
+
+export interface Preset {
+  id: string;
+  label: string;
+  detail: string;
+  nodes: () => NodeSpec[];
+}
+
+export const PRESETS: Preset[] = [
+  {
+    id: "single",
+    label: "Single node",
+    detail: "One node runs the control plane and your Pods. Lightest and fastest.",
+    nodes: () => [{ role: "server", cpus: defaultCpus(1), memoryMiB: 2048 }],
+  },
+  {
+    id: "workers",
+    label: "Control plane + 2 workers",
+    detail: "Watch the scheduler spread Pods, and drain or lose a worker.",
+    nodes: () => [
+      { role: "server", cpus: 2, memoryMiB: 2048 },
+      { role: "agent", cpus: 2, memoryMiB: 1024 },
+      { role: "agent", cpus: 2, memoryMiB: 1024 },
+    ],
+  },
+  {
+    id: "ha",
+    label: "HA: 3 control planes + 1 worker",
+    detail: "Embedded etcd across three control-plane nodes; survives losing one.",
+    nodes: () => [
+      { role: "server", cpus: 2, memoryMiB: 2048 },
+      { role: "server", cpus: 2, memoryMiB: 2048 },
+      { role: "server", cpus: 2, memoryMiB: 2048 },
+      { role: "agent", cpus: 2, memoryMiB: 1024 },
+    ],
+  },
+];
+
+const nearest = (choices: number[], n: number): number =>
+  choices.reduce((best, c) => (Math.abs(c - n) < Math.abs(best - n) ? c : best), choices[0]);
+
+/** Snap a node to the choices the launcher offers. */
+export function normalizeNode(node: NodeSpec): NodeSpec {
+  return {
+    role: node.role,
+    cpus: nearest(CPU_CHOICES, node.cpus),
+    memoryMiB: nearest(MEMORY_CHOICES[node.role], node.memoryMiB),
+  };
+}
+
+/** Control-plane nodes first: the first one starts the cluster, and the order names them. */
+export function orderNodes(nodes: NodeSpec[]): NodeSpec[] {
+  return [...nodes.filter((n) => n.role === "server"), ...nodes.filter((n) => n.role === "agent")];
+}
+
+/** `?nodes=cp:2:2048,w:2:1024`: each node ROLE:CPUS:MiB, ROLE cp (control plane) or w (worker). */
+export function formatNodes(nodes: NodeSpec[]): string {
+  return nodes.map((n) => `${n.role === "server" ? "cp" : "w"}:${n.cpus}:${n.memoryMiB}`).join(",");
+}
+
+export function parseNodes(text: string): NodeSpec[] | null {
+  const nodes: NodeSpec[] = [];
+  for (const part of text.split(",")) {
+    const m = /^(cp|w):(\d+):(\d+)$/.exec(part.trim());
+    if (!m) return null;
+    nodes.push(normalizeNode({ role: m[1] === "cp" ? "server" : "agent", cpus: Number(m[2]), memoryMiB: Number(m[3]) }));
+  }
+  return nodes.length ? orderNodes(nodes).slice(0, MAX_NODES) : null;
 }
 
 function int(value: string | null | undefined): number | undefined {
@@ -41,21 +142,54 @@ function int(value: string | null | undefined): number | undefined {
 }
 
 /**
- * Read from Vite env vars (VITE_*), with query-string overrides for quick
- * experiments: `?mem=4096` (MiB, 1024–4096) and `?cpus=4` (2–4).
+ * The cluster the launcher starts with, from the URL: `?nodes=` (as
+ * formatNodes writes it), or a single node sized by `?mem=` (MiB) and
+ * `?cpus=`, or VITE_MEMORY_MB. `?launch=1` skips the launcher.
  */
-export function loadConfig(): BootConfig {
+export function initialCluster(): { nodes: NodeSpec[]; launch: boolean } {
   const params = new URLSearchParams(window.location.search);
-  const requested = int(params.get("mem")) ?? int(import.meta.env.VITE_MEMORY_MB) ?? MEMORY_DEFAULT_MIB;
-  const memoryMiB = Math.min(MEMORY_MAX_MIB, Math.max(MEMORY_MIN_MIB, requested));
-  const cpus = Math.min(4, Math.max(2, int(params.get("cpus")) ?? 2));
+  const launch = params.get("launch") === "1";
+  const fromUrl = parseNodes(params.get("nodes") ?? "");
+  if (fromUrl) return { nodes: fromUrl, launch };
+  const single = PRESETS[0].nodes()[0];
+  const mem = int(params.get("mem")) ?? int(import.meta.env.VITE_MEMORY_MB);
+  const cpus = int(params.get("cpus"));
   return {
-    // Vite copies the package's kernel into assets/ under a content hash.
-    kernelUrl: bundledKernelUrl.href,
-    distroUrl: versioned(asset("/images/debian.erofs")),
-    diskUrl: versioned(asset("/images/k8s.ext4")),
-    memoryMiB,
-    memoryFallbackMiB: [1536, 1024].filter((m) => m < memoryMiB),
-    cpus,
+    nodes: [normalizeNode({ role: "server", cpus: cpus ?? single.cpus, memoryMiB: mem ?? single.memoryMiB })],
+    launch,
   };
 }
+
+export interface Check {
+  errors: string[];
+  warnings: string[];
+}
+
+/** What stops a cluster from launching (errors), and what may make it a poor experience (warnings). */
+export function checkCluster(nodes: NodeSpec[]): Check {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const servers = nodes.filter((n) => n.role === "server").length;
+  const cpus = nodes.reduce((s, n) => s + n.cpus, 0);
+  const mib = nodes.reduce((s, n) => s + n.memoryMiB, 0);
+  const host = hostInfo();
+
+  if (!servers) errors.push("A cluster needs at least one control-plane node.");
+  if (nodes.length > MAX_NODES) errors.push(`At most ${MAX_NODES} nodes.`);
+  if (servers === 2) {
+    warnings.push("etcd needs a majority of control-plane nodes: with 2, losing either one stops the cluster. Use 1 or 3.");
+  } else if (servers > 3 && servers % 2 === 0) {
+    warnings.push(`${servers} control-plane nodes survive no more failures than ${servers - 1}; an odd number is better.`);
+  }
+  if (host.cores && cpus > host.cores) {
+    warnings.push(`${cpus} virtual CPUs on a device with ${host.cores} cores: the nodes will compete for CPU, and booting takes longer.`);
+  }
+  if (host.memoryGiB && host.memoryGiB < 8 && mib > host.memoryGiB * 1024 * 0.6) {
+    warnings.push(`The nodes may use up to ${fmtMiB(mib)} on a device with about ${host.memoryGiB} GB of memory.`);
+  } else if (mib > 8192) {
+    warnings.push(`The nodes may use up to ${fmtMiB(mib)} of your device's memory.`);
+  }
+  return { errors, warnings };
+}
+
+export const fmtMiB = (mib: number): string => (mib % 1024 === 0 ? `${mib / 1024} GiB` : `${(mib / 1024).toFixed(1)} GiB`);

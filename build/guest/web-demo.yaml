@@ -1,4 +1,5 @@
-# The demo the page deploys at boot (web-demo). nginx:alpine is baked into
+# The demo the page deploys at boot (web-demo): nginx serving a diagram of how
+# browser-k8s works, which shows the Pod and node that served it. nginx:alpine is baked into
 # the k8s disk, and its tag is not :latest, so the default pull policy
 # (IfNotPresent) uses the local copy and never touches the network.
 apiVersion: apps/v1
@@ -22,6 +23,32 @@ spec:
           image: docker.io/library/nginx:alpine
           ports:
             - containerPort: 80
+          # The page (web-demo.html, in the web-demo-page ConfigMap that web-demo
+          # creates) is a template: nginx's entrypoint fills in these variables,
+          # and only these, at start, so it shows which Pod and node answered.
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: NODE_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            - name: NGINX_ENVSUBST_OUTPUT_DIR
+              value: /usr/share/nginx/html
+            - name: NGINX_ENVSUBST_FILTER
+              value: "^(POD_NAME|POD_IP|NODE_NAME|NODE_IP)$"
+          volumeMounts:
+            - name: page
+              mountPath: /etc/nginx/templates
+      volumes:
+        - name: page
+          configMap:
+            name: web-demo-page
+            items:
+              - key: index.html
+                path: index.html.template
 ---
 apiVersion: v1
 kind: Service

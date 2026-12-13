@@ -1,8 +1,9 @@
 # browser-k8s: How It Works
 
-A real Kubernetes cluster, control plane **and** a real container-running node,
-booting unattended inside a single browser tab. No backend, no remote VM. A
-real Linux kernel compiled to WebAssembly runs a Debian userland and
+A real Kubernetes cluster, control plane **and** real container-running
+nodes, one or several, booting unattended inside a single browser tab. No
+backend, no remote VM. A real Linux kernel compiled to WebAssembly runs a
+Debian userland and
 [k3s](https://k3s.io/), and the containers are genuinely created by
 `containerd` and `runc`.
 
@@ -17,28 +18,33 @@ PC instead; [section 9](#9-history-the-v86-era) summarizes that era.
 ```mermaid
 flowchart TB
     subgraph Browser["Browser tab (crossOriginIsolated)"]
-        UI["Vite + TypeScript UI<br/>xterm.js terminal, Pod preview"]
-        subgraph UK["unkernel: Linux 7.3 compiled to WebAssembly<br/>(2 CPUs, each a Web Worker on shared memory)"]
-            subgraph Guest["Debian 13 userland (aarch64, run by a JIT)"]
-                boot["k8s-boot (from the k8s disk)"]
-                subgraph K3S["k3s server (one process)"]
-                    kine["kine + SQLite"]
-                    api["kube-apiserver"]
-                    ctrl["controller-manager<br/>scheduler"]
-                    kubelet["kubelet"]
-                end
-                containerd["containerd + runc"]
-                pods["Pods (CoreDNS, nginx, yours)"]
+        UI["Vite + TypeScript UI<br/>launcher, a terminal per node, Pod preview"]
+        SW["FrameSwitch<br/>(Ethernet switch in the page)"]
+        subgraph N1["control-plane-1: unkernel instance<br/>(Linux 7.3 in WebAssembly, its own CPUs and memory)"]
+            subgraph G1["Debian 13 userland (aarch64, run by a JIT)"]
+                K1["k3s server<br/>apiserver, scheduler, controllers,<br/>SQLite or etcd, kubelet"]
+                C1["containerd + runc → Pods"]
+                T1["tap0 10.99.0.1 ⇄ tapbridge"]
             end
         end
-        disks["HTTP disks (Range requests)<br/>debian.erofs · k8s.ext4"]
+        subgraph N2["worker-1: unkernel instance"]
+            subgraph G2["Debian 13 userland"]
+                K2["k3s agent (kubelet)"]
+                C2["containerd + runc → Pods"]
+                T2["tap0 10.99.0.2 ⇄ tapbridge"]
+            end
+        end
+        disks["HTTP disks (Range requests), shared by every node<br/>debian.erofs · k8s.ext4"]
     end
 
-    UI -->|"pty over vsock (spawn)"| Guest
-    UI -->|"exec: curl for the preview"| Guest
-    disks --> Guest
-    boot --> K3S
-    kubelet --> containerd --> pods
+    UI -->|"pty over vsock, per node"| G1
+    UI -->|"pty over vsock"| G2
+    UI -->|"exec: curl for the preview"| G1
+    T1 <-->|"frames over vsock"| SW
+    T2 <-->|"frames over vsock"| SW
+    K2 -->|"joins: https://10.99.0.1:6443"| K1
+    disks --> G1
+    disks --> G2
 ```
 
 Everything inside the guest is ordinary, unmodified software: the k3s release
@@ -54,31 +60,39 @@ A small TypeScript + Vite app:
   guest (WebAssembly JSPI, cross-origin isolation) before downloading
   anything, and shows a message instead of booting when it can't: a
   Safari-specific one for Safari 26 and older, a generic one otherwise.
-- [src/k8s.ts](../src/k8s.ts) boots the guest with
+- [src/main.ts](../src/main.ts) shows the launcher, where you pick the
+  cluster's nodes (role, CPUs, memory), then a terminal tab per node and the
+  preview panel.
+- [src/config.ts](../src/config.ts) holds the asset URLs, the presets, the
+  launcher's choices and checks, and the URL form of a cluster
+  (`?nodes=cp:2:2048,w:2:1024`).
+- [src/k8s.ts](../src/k8s.ts) boots one guest per node with
   [unkernel](https://github.com/pithings/unkernel)'s SDK, runs the boot
-  script, waits for the cluster, opens shells and runs the preview's HTTP
-  requests.
-- [src/main.ts](../src/main.ts) wires the terminal and the preview panel.
-- [src/config.ts](../src/config.ts) holds the asset URLs and the memory and
-  CPU settings (`?mem=`, `?cpus=`).
+  script in each with its role, waits for the cluster, opens shells and runs
+  the preview's HTTP requests.
+- [src/net/switch.ts](../src/net/switch.ts) is the network between the
+  nodes: a learning Ethernet switch (section 4).
 - [server/server.mjs](../server/server.mjs) serves the build with COOP/COEP
   headers and Range requests; [public/coi-serviceworker.js](../public/coi-serviceworker.js)
   adds the headers on hosts that can't (GitHub Pages).
 
 The page needs to be **cross-origin isolated** because each guest CPU runs in
 its own Web Worker on a shared `WebAssembly.Memory` (a `SharedArrayBuffer`).
+Every node is a separate unkernel instance with its own memory and its own
+workers, so nodes run in parallel on the device's cores.
 
 ### The terminal
 
-The terminal is a login shell (`bash -l`, as root) on its own pty in the
-guest, spawned over vsock with `guest.spawn()`. A real pty carries the window
+Each node's terminal is a login shell (`bash -l`, as root) on its own pty in
+that guest, started the first time its tab is shown and spawned over vsock with `guest.spawn()`. A real pty carries the window
 size, so resizing the page resizes the shell (SIGWINCH), and full-screen
 programs work. The guest's console (kernel log, init) goes to devtools
 instead.
 
 ### The Pod preview
 
-The panel under the terminal runs `curl -i <url>` **in the guest** with
+The panel under the terminal runs `curl -i <url>` **in the first
+control-plane node** with
 `guest.exec()` and renders the response in a sandboxed iframe (`srcdoc`, no
 `allow-same-origin`). Because the request starts on the node, a Pod IP, a
 Service ClusterIP and a NodePort on `localhost` all work. It polls until the
@@ -110,11 +124,13 @@ controller, which only unkernel's SMP kernel has. The bundle carries the SMP
 kernel as a patch, applied when the kernel is loaded with `{ smp: true }`.
 Without that option `cpus: 2` silently boots one CPU and k3s fails.
 
-**No network device.** Nothing leaves the tab. k3s needs a default route to
-pick the node's address, so `k8s-boot` adds a dummy interface (`k8s0`,
-10.0.2.15) with one. Pods talk over flannel's bridge inside the node as usual.
+**No way out, a network between nodes.** Nothing leaves the tab: the guests
+have no NIC to the outside. Each gets a `tap0` device on 10.99.0.0/24 that
+the page bridges to the other nodes (section 4). k3s needs a default route to
+pick the node's address, so `k8s-boot` points one into `tap0` at an address
+nobody answers.
 
-**Memory.** 2 GiB by default; `?mem=` picks 1024–4096 MiB. The bundled kernel
+**Memory.** Per node, 1–4 GiB (control-plane nodes at least 1.5 GiB). The bundled kernel
 is lowered to 32-bit memory so it runs everywhere JSPI does, which caps it at
 4 GiB. If the browser can't reserve the requested size, the page falls back
 to 1536, then 1024 MiB, and says so in the terminal.
@@ -128,25 +144,70 @@ after the guest comes up:
 
 1. Links `k3s` into `/usr/local/bin`, plus `kubectl`, `crictl` and `ctr`
    (k3s is a multi-call binary).
-2. Adds the dummy interface and default route.
+2. Creates `tap0` with the node's address, starts `tapbridge` on it, and adds
+   the default route. (Run without an address, as `npm run test:boot` does,
+   it adds a dummy interface instead: one node, no network.)
 3. Mounts a tmpfs on `/var/lib/rancher/k3s`: the cluster lives in RAM and
    vanishes on reload, like everything else in the guest. (containerd's
    overlayfs snapshotter can't stack on the root's overlay anyway.)
 4. Links the image tarballs into `/var/lib/rancher/k3s/agent/images/`, which
    k3s imports at start.
-5. Starts `k3s server` with traefik, servicelb, metrics-server,
-   local-storage and the Gateway API CRDs disabled: fewer images, less RAM.
-6. Waits for the node to be Ready, runs `web-demo` (nginx and a NodePort
-   Service on 30080), and drops `/run/k8s-ready`, or `/run/k8s-failed` if k3s
-   exits.
+5. Starts k3s in the node's role. A control-plane node runs `k3s server`
+   with traefik, servicelb, metrics-server, local-storage and the Gateway API
+   CRDs disabled (fewer images, less RAM); a worker runs `k3s agent`.
+6. Waits for the node to be Ready and drops `/run/k8s-ready`, or
+   `/run/k8s-failed` if k3s exits. The first control-plane node first waits
+   for every node, then runs `web-demo` (nginx with one Pod per node, and a
+   NodePort Service on 30080). nginx serves a page that draws all this
+   from live state (see "The demo page" below) and lists curl commands to try
+   ([web-demo.html](../build/guest/web-demo.html)), a template its entrypoint
+   fills in with the Pod and node from the downward API.
 
 The page polls for those files to update its status bar. A new shell runs
 [k8s-ready](../build/guest/k8s-ready) while the cluster is starting, so the
 terminal shows progress instead of kubectl errors.
 
-Typical timings (Chrome 158, Apple silicon, 2 CPUs, 2 GiB): the guest is up in
-about 2 s, the node is Ready about 25 s later, and the demo answers about
-45–50 s after the page loads. Firefox is slower (about 70 s).
+The page tells each node what it is through the environment of that
+command: name, role, address, the first control-plane node's address, the
+number of nodes, and whether to use etcd.
+
+### Several nodes
+
+**The network is the page.** In each guest,
+[tapbridge](../build/tapbridge/main.go) (a small Go program on the k8s disk)
+attaches to `tap0` and connects to the page over vsock, sending every frame
+as a 2-byte length and the frame. The page listens on that vsock port in
+every instance and plugs each connection into one
+[FrameSwitch](../src/net/switch.ts), which learns which node each MAC address
+is behind, forwards unicast frames there, and floods broadcasts (ARP) to the
+rest. To the guests it is an ordinary Ethernet segment: k3s's flannel runs
+its VXLAN overlay over it, so Pod-to-Pod traffic across nodes, Services,
+CoreDNS, `kubectl logs` and `exec` (the API server dialing a kubelet) all
+work unchanged. Worker mode keeps this cheap: unkernel lets a worker-backed
+kernel take only built-in network types, but vsock works in every mode.
+
+**Control plane.** With one control-plane node, k3s keeps the cluster's state
+in SQLite. With more, the first starts embedded etcd (`--cluster-init`) and
+the others join it (`--server https://10.99.0.1:6443`). etcd adds one member
+at a time, so each joining node waits until the API server of the node
+before it answers, and starts over a few times if a join still loses a race.
+Workers run `k3s agent` against the first node and retry by themselves until
+it is up.
+
+**kubectl everywhere.** A k3s agent has only the kubelet's credentials, so the
+page copies the first control-plane node's admin kubeconfig to each worker
+(pointed at 10.99.0.1) once it exists: kubectl works in every node's terminal.
+
+Typical timings (Apple silicon, 16 cores):
+
+| Cluster | Chrome 158 | Firefox 159 | WebKit 27.2 |
+| --- | --- | --- | --- |
+| 1 node (4 CPUs, 2 GiB) | ~40 s | ~45 s | ~40 s |
+| control plane + 2 workers | ~60 s | ~85 s | ~65 s |
+| 3 control planes (etcd) + 1 worker | ~85 s | ~115 s | ~110 s |
+
+From page load to the status bar saying ready (every node Ready, the demo
+deployed). A guest itself is up in about 2 s; the rest is k3s.
 
 ---
 
@@ -202,7 +263,10 @@ in [spike/unkernel/](../spike/unkernel/). In short:
 
 ## 8. Known limitations
 
-- Single node, single tenant, throwaway; everything is gone on reload.
+- Single tenant and throwaway: every node lives in the tab, and everything is
+  gone on reload. Closing the tab is losing every node at once.
+- The nodes' network is carried by the page, several hops per frame: fine for
+  the cluster's own traffic, slow for bulk transfers.
 - No registry; only the baked-in images run.
 - No Ingress, LoadBalancer Services or persistent volumes (those components
   are disabled to save memory).
@@ -224,3 +288,31 @@ for a kernel without CFS bandwidth control, kubelet needing an InternalIP for
 images. The full write-up of that design and its bugs is in this file's
 history, at commit `36ef396`
 ([docs/how-it-works.md](https://github.com/imaustink/browser-k8s/blob/36ef396/docs/how-it-works.md)).
+
+## The demo page
+
+The page nginx serves ([web-demo.html](../build/guest/web-demo.html)) draws
+the cluster from live state. The Pod and node that answered come from the
+downward API: nginx's entrypoint fills them into the template when the
+container starts. Everything else comes from the page around the preview,
+which is the only thing that can see it: once the demo page posts
+`{ type: "browser-k8s/hello" }` to its parent, [telemetry.ts](../src/telemetry.ts)
+sends it a `TelemetryState` about once a second:
+
+- each node's VM counters from unkernel's `stats()`: vCPUs, memory, uptime,
+  task switches, JIT blocks compiled, disk bytes read and vsock traffic;
+- the switch's counters, per port;
+- `kubectl get nodes`, `pods` and `svc`, run on the first node every
+  8 seconds (kernel version, Pod subnets, which Pods run where);
+- the fetch that loaded the page: URL, status, size and time.
+
+The diagram is SVG drawn by the page's script. Wide, it is a 1200-unit
+drawing scaled to the frame. Below 720 pixels (a phone, or a narrow preview)
+it is drawn at the frame's own width instead: the boxes stack, the nodes form
+one column, and the switch moves below them, joined to each node by a rail.
+Text that won't fit is measured and cut short.
+
+The preview frame is sandboxed with an opaque origin, so the messages go to
+`"*"`; they hold nothing the page's own shell can't see. Opened anywhere else
+(`curl` in a terminal, say), the page draws only what the downward API told it.
+

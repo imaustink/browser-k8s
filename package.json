@@ -7,24 +7,35 @@
   "scripts": {
     "setup": "node scripts/setup-assets.mjs",
     "dev": "npm run setup && vite",
-    "build": "npm run setup && tsc --noEmit && vite build",
+    "dev:lan": "npm run setup && HTTPS=1 vite --host",
+    "build": "npm run setup && npm run typecheck && vite build",
     "preview": "vite preview",
     "start": "node server/server.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "postinstall": "node scripts/setup-assets.mjs",
     "build:disk": "build/build-k8s-disk.sh",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:boot": "node scripts/boot-test.mjs",
-    "test:browser": "node scripts/browser-test.mjs"
+    "test:cluster": "node scripts/cluster-test.mjs",
+    "test:browser": "node scripts/browser-test.mjs",
+    "test:exercise": "node scripts/exercise-test.mjs",
+    "test:mobile": "node scripts/mobile-test.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
-    "unkernel": "0.3.0-261208-e33fa0c"
+    "unkernel": "0.3.0-261208-e33fa0c",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@vitejs/plugin-basic-ssl": "^1.2.0",
+    "jsdom": "^25.0.1",
     "playwright-core": "^1.65.2",
     "typescript": "^5.5.4",
-    "vite": "^5.4.8"
+    "vite": "^5.4.8",
+    "vitest": "^2.1.9"
   },
   "engines": {
     "node": ">=24"

@@ -1,0 +1,9 @@
+# Response headers for hosts that read this file (Cloudflare Pages, Netlify).
+# With them the lab is cross-origin isolated without the service worker, and
+# a training site that is isolated itself (COOP + COEP) can embed it inline in
+# every browser. GitHub Pages ignores this file; the service worker covers it.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Resource-Policy: cross-origin
+  Document-Isolation-Policy: isolate-and-require-corp

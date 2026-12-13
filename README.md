@@ -9,7 +9,7 @@ server behind it.
 > the live demo). The whole cluster runs client-side, in a Linux machine in your
 > tab. Reload the page and it's gone.
 
-![Nginx Demo](./img/nginx-demo.png)
+![A three-node cluster booting, with the demo page in the preview](./img/nginx-demo.png)
 
 **▶ Try it live: <a href="https://imaustink.github.io/browser-k8s/" target="_blank">https://imaustink.github.io/browser-k8s/</a>**
 
@@ -26,9 +26,11 @@ browser-k8s is a **training tool**: a self-contained, zero-setup sandbox for
 learning Kubernetes and practicing `kubectl`. You type into an in-page
 terminal, and your commands run in a real Linux kernel compiled to
 WebAssembly ([unkernel](https://github.com/pithings/unkernel)), running a
-Debian userland and a single-node [k3s](https://k3s.io/) cluster: a real
-`kube-apiserver` backed by SQLite (via kine), a real `kubelet`, and
-`containerd` running real containers. Nothing is provisioned server-side and
+Debian userland and [k3s](https://k3s.io/): a real `kube-apiserver`, a real
+`kubelet`, and `containerd` running real containers. A launcher lets you pick
+the cluster's shape first: one node, or several (control-plane and worker
+nodes, each its own Linux VM with its own CPUs and memory) joined over a
+network that lives inside the page. Nothing is provisioned server-side and
 no request ever leaves the browser, so learners get a throwaway cluster they
 can break and reset freely.
 
@@ -41,15 +43,16 @@ tiny static server that adds the COOP/COEP headers the guest's CPUs need. See
 
 | Path                 | What it is                                                         |
 | -------------------- | ------------------------------------------------------------------ |
-| `index.html`, `src/` | The web frontend: boots unkernel, xterm.js terminal, Pod preview   |
-| `build/`             | Builds the k8s disk (k3s + offline images) and its guest scripts   |
-| `scripts/`           | Asset setup (downloads the Debian image) and the Node boot test    |
+| `index.html`, `src/` | The web frontend: launcher, unkernel nodes and the switch between them, terminals, Pod preview |
+| `build/`             | Builds the k8s disk (k3s + offline images), its guest scripts, and `tapbridge` (Go) |
+| `scripts/`           | Asset setup (downloads the Debian image) and the tests             |
 | `server/`            | Zero-dep static server with COOP/COEP headers and Range requests   |
+| `exercise.html`, `src/exercise/`, `public/embed.js` | Exercises for training sites: a lab with setup, a ready indicator and checks ([docs/exercises.md](docs/exercises.md)) |
 | `spike/unkernel/`    | The spike that led to the move from v86 to unkernel, with results  |
 
 ## Quick start
 
-Needs Node 24+, and for the k8s disk `crane` and `mke2fs` (see
+Needs Node 24+, and for the k8s disk `crane`, Go and `mke2fs` (see
 [build/README.md](build/README.md)).
 
 ```sh
@@ -76,18 +79,51 @@ npm start              # serves dist/ on :8080 with COOP/COEP headers and Range 
 ### Test
 
 ```sh
-npm run test:boot      # boots the same guest in Node, offline, and checks the cluster
-npm run test:browser -- http://localhost:8080/   # Chrome, Firefox, WebKit: boots, kubectl, preview,
-                                                 # and the unsupported-browser message without JSPI
+npm test               # unit tests (Vitest, in Node): the launcher's config, the exercise
+                       # parser and checks, the switch, telemetry parsing, <k8s-exercise>
+npm run typecheck      # the app, and the tests with Node's types
+npm run test:boot      # boots one node in Node, offline, and checks the cluster
+npm run test:cluster -- cp:2:2048,w:2:1024,w:2:1024   # several nodes in Node, joined over the switch:
+                                                      # cross-node Pods, DNS, NodePort, logs/exec
+npm run test:browser -- http://localhost:8080/   # Chrome, Firefox, WebKit: the launcher, one node and
+                                                 # three, kubectl, the preview, and the
+                                                 # unsupported-browser message without JSPI
+npm run test:exercise  # the exercise component on another site: inline in Chrome, its own window in
+                       # Firefox, inline everywhere on an isolated site (after npm run build)
+npm run test:mobile -- http://localhost:8080/   # phone sizes (Pixel in Chromium, iPhone in WebKit):
+                                                # nothing overflows, the diagram's narrow layout
 ```
 
-`test:browser` needs Playwright's browsers: `npx playwright-core install
-chromium firefox webkit`.
+The browser tests need Playwright's browsers: `npx playwright-core install
+chromium firefox webkit`. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+runs all of them on every pull request, except `test:boot` and `test:cluster`.
+
+To try it on a phone or another computer on your network, `npm run dev:lan`
+serves over HTTPS with a self-signed certificate: the cluster needs a secure
+context, which plain `http://` to an IP address isn't.
 
 ## Using it
 
-The terminal is a root shell on the node. While the cluster starts (about a
-minute) it shows progress, then the node and the demo:
+![The launcher: presets, the node list, and the totals against this device](./img/launcher.png)
+
+The page opens on a launcher. Pick a preset (a single node, a control plane
+with two workers, or three control-plane nodes with a worker), or build your
+own: up to six nodes, each a control-plane node or a worker, with 2–8 CPUs and
+1–4 GiB of memory. The launcher shows the totals against your device and warns
+about shapes that work badly (more virtual CPUs than cores, two control-plane
+nodes). Then launch.
+
+Every node is its own Linux VM (an unkernel instance with its own kernel,
+CPUs and memory) in the same tab. With one control-plane node, k3s keeps the
+cluster's state in SQLite; with more, in embedded etcd spread across them.
+The nodes sit on a network of their own, 10.99.0.0/24, which the page carries:
+each guest's `tap0` device is bridged to the page, and the page switches the
+Ethernet frames between them. Flannel runs Pod traffic over it as on any
+cluster.
+
+Each node has a terminal tab (a root shell on that node; kubectl works on all
+of them). While the cluster starts (about a minute for one node, 1–2 minutes
+for three or four) the first one shows progress, then the nodes and the demo:
 
 ```sh
 kubectl get nodes
@@ -97,14 +133,46 @@ kubectl logs hello
 ```
 
 At boot the page deploys an nginx demo (`web-demo`; its manifest is at
-`/etc/kubernetes/demo/web-demo.yaml`): a Deployment and a NodePort Service on
-port 30080. The panel under the terminal fetches a URL **from inside the
-node**, so it can show a Pod IP, a Service IP, or a NodePort on localhost; it
-opens on `http://localhost:30080/`. Run `web-demo` again any time to
-redeploy it.
+`/etc/kubernetes/demo/web-demo.yaml`): a Deployment with one Pod per node and
+a NodePort Service on port 30080. nginx serves a page that draws how the
+cluster runs, from live state: every node's VM with its vCPU workers, memory,
+kernel, JIT and disk counters and its Pods, the switch between them, and the
+path the request that fetched the page took. It also lists curl commands to
+try in a node's terminal. It names the Pod, Pod IP and node that answered (from the
+downward API), so pressing Fetch again shows the Service picking Pods on
+different nodes. Drag the bar between the terminal and the preview to resize
+them (double-click resets it), or press Expand to give the preview the whole
+window.
 
-URL options: `?mem=4096` sets the guest's memory in MiB (1024–4096, default
-2048), and `?cpus=4` its CPU count (2–4, default 2).
+![The demo page: a diagram of browser-k8s, served by a Pod on worker-2](./img/demo-page.png)
+
+The panel under the terminal fetches a URL
+**from inside the first control-plane node**, so it can show a Pod IP, a
+Service IP, or a NodePort on localhost; it opens on `http://localhost:30080/`.
+Run `web-demo` again any time to redeploy it.
+
+The cluster's shape lives in the URL, so a reload brings the same cluster back
+and a link shares it: `?nodes=cp:2:2048,w:2:1024` (each node `cp` or `w`,
+CPUs, MiB) fills in the launcher, and `&launch=1` skips it. "New cluster" in
+the top bar goes back to the launcher. `?mem=` and `?cpus=` still size a
+single node.
+
+### Exercises for training sites
+
+`<k8s-exercise>` drops a lab into any page: a cluster that applies the
+exercise's manifests, shows when it's ready, and checks the learner's work
+with a button.
+
+```html
+<script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
+<k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
+```
+
+The exercise is YAML: setup manifests and commands, ready conditions, and
+checks (a resource exists, a rollout finished, Pods are Ready, a field's
+value, an HTTP answer, or any shell command). See
+[docs/exercises.md](docs/exercises.md), and the example in
+[public/examples/](public/examples/).
 
 ## What works / what doesn't
 
@@ -136,14 +204,23 @@ Use them by tag. Avoid `:latest` (and plain `nginx` or `busybox`, which mean
 fails offline with `ErrImagePull`. Any other tag defaults to `IfNotPresent`
 and uses the local copy. Anything else fails to pull.
 
-**Memory.** The cluster runs in the guest's RAM (2 GiB by default, up to
-4 GiB with `?mem=`), and the browser keeps every page the guest has touched
-until the tab closes. k3s, containerd and CoreDNS take about 500 MiB; an idle
-nginx Pod about 10 MiB, so small exercises fit with room to spare, but
-memory-hungry workloads (JVMs, databases) won't.
+**Memory.** The cluster runs in its nodes' RAM (up to 4 GiB each), and the
+browser keeps every page a guest has touched until the tab closes. On one node
+k3s, containerd and CoreDNS take about 500 MiB; an idle nginx Pod about
+10 MiB, so small exercises fit with room to spare, but memory-hungry
+workloads (JVMs, databases) won't. A four-node HA cluster asks for 7 GiB in
+one tab.
 
-**CPU.** The guest runs aarch64 code through a JIT inside WebAssembly: fine
-for `kubectl` and small workloads, slow for anything compute-heavy.
+**Several nodes, one tab.** The network between the nodes is the page, so
+they all live and die with the tab, and a frame takes several hops (guest,
+vsock, page, the other guest): fine for the cluster's own traffic and for
+requests between Pods, slow for bulk transfers. Each node is a full VM, so
+more nodes need more of your device's cores and memory.
+
+**CPU.** Each guest runs aarch64 code through a JIT inside WebAssembly: fine
+for `kubectl` and small workloads, slow for anything compute-heavy. A lone
+node gets 4 CPUs by default on devices with 8 or more cores (it boots about
+10 s faster than with 2); beyond 4, more CPUs add little.
 
 ## Adding an image
 
