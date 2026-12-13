@@ -96,7 +96,11 @@ npm run test:mobile -- http://localhost:8080/   # phone sizes (Pixel in Chromium
 
 The browser tests need Playwright's browsers: `npx playwright-core install
 chromium firefox webkit`. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
-runs all of them on every pull request, except `test:boot` and `test:cluster`.
+runs all of them on every pull request, except `test:boot` and `test:cluster`:
+each browser and test in its own job, all at once, in about 6 minutes. The
+browser tests take arguments to run part of themselves, e.g.
+`npm run test:browser -- http://localhost:8080/ firefox multinode` or
+`npm run test:exercise -- isolated-webkit`.
 
 To try it on a phone or another computer on your network, `npm run dev:lan`
 serves over HTTPS with a self-signed certificate: the cluster needs a secure
