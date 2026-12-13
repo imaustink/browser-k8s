@@ -30,3 +30,5 @@ build-inputs.tar.gz
 
 # Playwright test artifacts
 .playwright-mcp
+packages/browser-k8s/embed.js
+packages/browser-k8s/*.tgz

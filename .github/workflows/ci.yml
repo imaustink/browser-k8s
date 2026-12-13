@@ -1,6 +1,7 @@
 # Checks every pull request and push to main.
 #
-#   checks: typecheck, unit tests (Vitest), and the build.
+#   checks: typecheck, unit tests (Vitest), the build, and packing the npm
+#           package.
 #   e2e:    builds the k8s disk, serves dist/, and boots real clusters in
 #           Playwright's Chromium, Firefox and WebKit: the app (one node and
 #           three), the exercise component on another site, and the UI at
@@ -33,6 +34,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Pack the npm package (browser-k8s)
+        working-directory: packages/browser-k8s
+        run: npm pack --dry-run
 
   e2e:
     runs-on: ubuntu-latest

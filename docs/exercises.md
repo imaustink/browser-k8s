@@ -11,6 +11,17 @@ learner's browser tab, as in the main app.
 <k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
 ```
 
+Or from npm, for a site with a bundler (the package's
+[README](../packages/browser-k8s/README.md) has more):
+
+```sh
+npm install browser-k8s
+```
+
+```js
+import "browser-k8s"; // registers <k8s-exercise>, with TypeScript types
+```
+
 The lab goes through four steps, and its header shows which one it's on, with
 a timer: it downloads Linux, boots the VMs, starts Kubernetes, then runs the
 exercise's setup. It then waits until the exercise's ready conditions hold.
@@ -102,7 +113,7 @@ Use `imagePullPolicy: IfNotPresent` (the default for a tag that isn't `latest`).
 | --- | --- |
 | `src` | the exercise file, relative to the page. Or put it inline: `<script type="text/yaml">…</script>` inside the element (indentation is removed) |
 | `height` | the lab's height: a number of pixels or any CSS length (default `560px`) |
-| `lab` | the lab page, if it isn't `exercise.html` next to `embed.js` |
+| `lab` | the lab page, if it isn't `exercise.html` next to `embed.js` (from npm, the default is the hosted lab, https://imaustink.github.io/browser-k8s/exercise.html) |
 
 The page fetches the exercise file and any manifests given by `url`. They're on
 the training site, so they need no CORS.

@@ -20,8 +20,8 @@
  *
  * Attributes: src (the exercise, a YAML file, relative to this page), height
  * (default 560px), lab (the lab page, default exercise.html next to this
- * script). Manifests the exercise names by URL are fetched here, relative to
- * the exercise, so they need no CORS.
+ * script; in the npm package, the hosted lab). Manifests the exercise names
+ * by URL are fetched here, relative to the exercise, so they need no CORS.
  *
  * Events (on the element, with the lab's message as detail):
  *   k8s-exercise-status     { state: "working" | "ready" | "failed" | "unsupported", label, error? }
@@ -39,9 +39,11 @@
  * headers: then it runs inline in every browser. See docs/exercises.md.
  */
 (() => {
-  if (customElements.get("k8s-exercise")) return;
-  const script = document.currentScript;
-  const defaultLab = new URL("exercise.html", script ? script.src : location.href).href;
+  // Nothing to do outside a browser (an import during server-side rendering).
+  if (typeof customElements === "undefined" || customElements.get("k8s-exercise")) return;
+  // The lab: exercise.html next to this script. The npm package isn't served
+  // next to a lab, so its copy of this line names the hosted lab instead.
+  const defaultLab = new URL("exercise.html", document.currentScript ? document.currentScript.src : location.href).href; // @default-lab
 
   const dedent = (text) => {
     const lines = text.replace(/^\s*\n/, "").replace(/\s+$/, "").split("\n");

@@ -1,0 +1,29 @@
+{
+  "name": "browser-k8s",
+  "version": "0.1.0",
+  "description": "<k8s-exercise>: a real Kubernetes cluster on any web page, set up for one exercise, with a ready indicator and a button that checks the learner's work. It runs in the learner's browser, with no server.",
+  "keywords": ["kubernetes", "k8s", "k3s", "exercise", "lab", "training", "web-component", "custom-element", "webassembly"],
+  "homepage": "https://github.com/imaustink/browser-k8s/blob/main/docs/exercises.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/imaustink/browser-k8s.git",
+    "directory": "packages/browser-k8s"
+  },
+  "bugs": "https://github.com/imaustink/browser-k8s/issues",
+  "main": "embed.js",
+  "types": "embed.d.ts",
+  "exports": {
+    ".": {
+      "types": "./embed.d.ts",
+      "default": "./embed.js"
+    },
+    "./embed.js": "./embed.js"
+  },
+  "unpkg": "embed.js",
+  "jsdelivr": "embed.js",
+  "sideEffects": true,
+  "files": ["embed.js", "embed.d.ts"],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.mjs"
+  }
+}

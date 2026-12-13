@@ -47,7 +47,7 @@ tiny static server that adds the COOP/COEP headers the guest's CPUs need. See
 | `build/`             | Builds the k8s disk (k3s + offline images), its guest scripts, and `tapbridge` (Go) |
 | `scripts/`           | Asset setup (downloads the Debian image) and the tests             |
 | `server/`            | Zero-dep static server with COOP/COEP headers and Range requests   |
-| `exercise.html`, `src/exercise/`, `public/embed.js` | Exercises for training sites: a lab with setup, a ready indicator and checks ([docs/exercises.md](docs/exercises.md)) |
+| `exercise.html`, `src/exercise/`, `public/embed.js`, `packages/browser-k8s/` | Exercises for training sites: a lab with setup, a ready indicator and checks ([docs/exercises.md](docs/exercises.md)) |
 | `spike/unkernel/`    | The spike that led to the move from v86 to unkernel, with results  |
 
 ## Quick start
@@ -167,6 +167,8 @@ with a button.
 <script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
 <k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
 ```
+
+It's also on npm as [`browser-k8s`](packages/browser-k8s/): `import "browser-k8s"`.
 
 The exercise is YAML: setup manifests and commands, ready conditions, and
 checks (a resource exists, a rollout finished, Pods are Ready, a field's
