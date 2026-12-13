@@ -6,6 +6,7 @@
 #   - the finished k8s disk, keyed by its sources. A hit skips Go, crane and
 #     the disk build; only a change under build/ rebuilds it.
 #   - Playwright's browsers, keyed by the lockfile and the browsers named.
+#     They install in the background while the disk and the app build.
 name: Prepare an e2e job
 description: npm ci, the k8s disk, the build, and Playwright browsers
 inputs:
@@ -23,6 +24,24 @@ runs:
     # npm ci runs postinstall, which downloads and checks debian.erofs.
     - run: npm ci
       shell: bash
+
+    - name: Restore Playwright's browsers
+      id: browsers
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ inputs.browsers }}
+
+    # In the background, while the disk and the app build: the last step
+    # waits for it.
+    - name: Install Playwright's browsers (in the background)
+      shell: bash
+      run: |
+        # apt waits for its lock instead of failing: on a disk-cache miss,
+        # e2fsprogs installs at the same time.
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99-lock-timeout > /dev/null
+        if [ "${{ steps.browsers.outputs.cache-hit }}" = true ]; then cmd=install-deps; else cmd="install --with-deps"; fi
+        (npx playwright-core $cmd ${{ inputs.browsers }} > /tmp/playwright.log 2>&1; echo $? > /tmp/playwright.done) &
 
     - name: Restore the k8s disk
       id: disk
@@ -63,18 +82,9 @@ runs:
       shell: bash
       run: npx vite build
 
-    - name: Restore Playwright's browsers
-      id: browsers
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ inputs.browsers }}
-
-    - name: Install Playwright's browsers
+    - name: Wait for Playwright's browsers
       shell: bash
       run: |
-        if [ "${{ steps.browsers.outputs.cache-hit }}" = true ]; then
-          npx playwright-core install-deps ${{ inputs.browsers }}
-        else
-          npx playwright-core install --with-deps ${{ inputs.browsers }}
-        fi
+        while [ ! -f /tmp/playwright.done ]; do sleep 1; done
+        cat /tmp/playwright.log
+        exit "$(cat /tmp/playwright.done)"
