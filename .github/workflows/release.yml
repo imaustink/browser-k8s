@@ -1,5 +1,5 @@
 # Publishes the npm package (browser-k8s, packages/browser-k8s/) when a
-# version tag is pushed. npm trusts this workflow through trusted publishing
+# version tag is pushed, then creates the tag's GitHub release. npm trusts this workflow through trusted publishing
 # (OIDC): no npm token is stored anywhere, and npm adds provenance, linking
 # each version to the commit and run that built it.
 #
@@ -9,7 +9,9 @@
 #   2. Tag that commit vX.Y.Z and push the tag:
 #        git tag -m v0.2.0 v0.2.0 && git push origin v0.2.0
 #
-# The tag must match the package's version, or nothing is published.
+# The tag must match the package's version, or nothing is published. The
+# GitHub release's notes are generated from the pull requests merged since
+# the previous release, with a link to the version on npm.
 #
 # npm's side (npmjs.com → browser-k8s → Settings → Trusted publishing):
 # GitHub Actions, imaustink/browser-k8s, workflow release.yml, no environment.
@@ -22,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # trusted publishing: npm checks this run's OIDC token
 
 concurrency:
   group: release
@@ -31,6 +32,9 @@ concurrency:
 jobs:
   npm:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing: npm checks this run's OIDC token
     steps:
       - uses: actions/checkout@v4
 
@@ -60,3 +64,24 @@ jobs:
       - name: Publish to npm
         working-directory: packages/browser-k8s
         run: npm publish --access public
+
+  # Its own job, so only this one can write to the repo, and only once the
+  # version is on npm.
+  github:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag already has a release"
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --title "$tag" --generate-notes \
+            --notes "npm: [\`browser-k8s@${tag#v}\`](https://www.npmjs.com/package/browser-k8s/v/${tag#v})"
