@@ -173,6 +173,10 @@ with a button.
 ```
 
 It's also on npm as [`browser-k8s`](packages/browser-k8s/): `import "browser-k8s"`.
+To release a new version, set its `version`, merge, then push a matching tag
+(`git tag v0.2.0 && git push origin v0.2.0`): the Release workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) publishes it
+to npm with provenance, through trusted publishing.
 
 The exercise is YAML: setup manifests and commands, ready conditions, and
 checks (a resource exists, a rollout finished, Pods are Ready, a field's
