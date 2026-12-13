@@ -179,13 +179,46 @@ function fail(stepId: string | null, message: string): void {
 
 // ---- When this browser can't run the cluster here --------------------------------
 
-/** Resolves once the service worker controls this page, or after 15 s if it never does. A reload it starts ends the wait. */
+// Whether this page loaded through the service worker, and so with the
+// headers it adds. Read now: when the worker activates it claims the page
+// (clients.claim), and controller is set without the page having them.
+const loadedThroughWorker = Boolean(navigator.serviceWorker?.controller);
+const RELOADED = "browser-k8s.lab-reloaded";
+/** sessionStorage, which a browser blocking third-party storage may refuse in an iframe. */
+const session = {
+  get(key: string): string | null {
+    try {
+      return sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key: string, value: string | null): void {
+    try {
+      if (value === null) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, value);
+    } catch {
+      // No storage: the reload guard is loadedThroughWorker alone.
+    }
+  },
+};
+
+/**
+ * On a first visit, waits for the service worker to install, then reloads
+ * this page once so it loads through the worker and is isolated (coi-serviceworker
+ * only reloads if the worker is active by the time it registers, which over a
+ * real network it often isn't). Returns, so the lab shows its fallback, when
+ * there's no worker, it never activates (15 s), or the page has already been
+ * reloaded through it: then the browser can't isolate the page here.
+ */
 async function swSettled(): Promise<void> {
   const sw = navigator.serviceWorker;
-  if (!sw || !isSecureContext || sw.controller) return;
-  await Promise.race([sw.ready, sleep(15000)]);
-  // It reloads as soon as it's active; this is only reached if it didn't.
-  await sleep(1500);
+  if (!sw || !isSecureContext || loadedThroughWorker || session.get(RELOADED)) return;
+  const active = await Promise.race([sw.ready.then(() => true), sleep(15000).then(() => false)]);
+  if (!active) return;
+  session.set(RELOADED, "1");
+  location.reload();
+  await new Promise(() => {}); // the reload ends this page
 }
 
 function showFallback(title: string, text: string, src: Source | null): void {
@@ -292,6 +325,7 @@ async function main(): Promise<void> {
 
   // Can this browser run the cluster here?
   const support = await detectSupport();
+  if (support.ok) session.set(RELOADED, null);
   if (!support.ok) {
     const jspi = !support.problems.every((p) => /cross-origin isolated/.test(p));
     if (jspi) return showFallback(support.title, support.detail, null);
