@@ -32,3 +32,4 @@ build-inputs.tar.gz
 .playwright-mcp
 packages/browser-k8s/embed.js
 packages/browser-k8s/*.tgz
+packages/browser-k8s/LICENSE

@@ -14,7 +14,8 @@ describe("the npm package", () => {
   it("is named browser-k8s and ships embed.js with its types", () => {
     expect(pkg.name).toBe("browser-k8s");
     expect(pkg.private).toBeUndefined();
-    expect(pkg.files).toEqual(["embed.js", "embed.d.ts"]);
+    expect(pkg.files).toEqual(["embed.js", "embed.d.ts", "LICENSE"]);
+    expect(pkg.license).toBe("MIT");
     expect(pkg.exports["."]).toEqual({ types: "./embed.d.ts", default: "./embed.js" });
   });
 

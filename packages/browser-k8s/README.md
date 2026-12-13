@@ -90,3 +90,8 @@ inline when your page sends COOP and COEP headers; otherwise the lab offers
 to open in its own window, whose results don't come back to your page
 (`state` is `unsupported`). Details are in
 [docs/exercises.md](https://github.com/imaustink/browser-k8s/blob/main/docs/exercises.md#browsers-and-hosting).
+
+## License
+
+MIT: free to use, change and sell, for education or commercial work. See
+LICENSE.
