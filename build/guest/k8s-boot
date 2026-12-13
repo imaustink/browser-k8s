@@ -1,0 +1,181 @@
+#!/bin/sh
+# Starts this node's part of the cluster. The page runs this once per boot,
+# as root, right after the guest comes up (src/k8s.ts). It lives on the k8s
+# disk (mounted read-only at /mnt/k8s) together with k3s, tapbridge and the
+# offline images, and returns at once: the work happens in the background,
+# logged to /var/log/k8s-boot.log.
+#
+# Every browser-k8s node is its own unkernel instance. The page tells this one
+# what it is through the environment (all optional; the defaults are one node
+# with no network, as `npm run test:boot` boots it):
+#
+#   K8S_NODE    node name                                (browser-node)
+#   K8S_ROLE    server (control plane) or agent (worker) (server)
+#   K8S_IP      this node's address on the cluster network, 10.99.0.0/24;
+#               empty: no network (a single node)
+#   K8S_SERVER  the first control-plane node's address    (10.99.0.1)
+#   K8S_AFTER   a joining control-plane node: the address of the one before
+#               it, whose API server must answer first (etcd adds one member
+#               at a time)                                (K8S_SERVER)
+#   K8S_TOKEN   the cluster's join token                  (browser-k8s)
+#   K8S_ETCD    1: more than one control-plane node, so the first starts
+#               embedded etcd (--cluster-init) for the others to join; else
+#               SQLite, which is lighter                  (0)
+#   K8S_NODES   nodes in the cluster: the first control-plane node waits for
+#               all of them before it deploys the demo    (1)
+#   K8S_PORT    host vsock port tapbridge connects to      (5555)
+#   K8S_DEMO    1: deploy the nginx demo once the cluster is up (1 on the
+#               first control-plane node)
+#
+# Steps:
+#   1. links k3s (and kubectl/crictl/ctr, which are k3s itself) into PATH
+#   2. with K8S_IP, creates tap0 and bridges it to the page (tapbridge), which
+#      switches frames between the nodes; else a dummy interface, because k3s
+#      needs a default route
+#   3. puts k3s's data dir on a tmpfs: the cluster lives in RAM and is gone
+#      on reload, like every other change to the guest
+#   4. points k3s at the offline images, which it imports at start
+#   5. starts k3s: the first control-plane node with embedded etcd
+#      (--cluster-init) when more control-plane nodes will join it; else
+#      SQLite
+#   6. waits for this node to be Ready (the first control-plane node: for all
+#      nodes, then deploys the demo) and drops /run/k8s-ready
+set -eu
+DISK=/mnt/k8s
+DATA=/var/lib/rancher/k3s
+LOG=/var/log/k8s-boot.log
+KCFG=/etc/rancher/k3s/k3s.yaml
+NODE=${K8S_NODE:-browser-node}
+ROLE=${K8S_ROLE:-server}
+IP=${K8S_IP:-}
+SERVER=${K8S_SERVER:-10.99.0.1}
+AFTER=${K8S_AFTER:-$SERVER}
+TOKEN=${K8S_TOKEN:-browser-k8s}
+NODES=${K8S_NODES:-1}
+ETCD=${K8S_ETCD:-0}
+PORT=${K8S_PORT:-5555}
+FIRST=0
+if [ "$ROLE" = server ] && { [ -z "$IP" ] || [ "$IP" = "$SERVER" ]; }; then FIRST=1; fi
+DEMO=${K8S_DEMO:-$FIRST}
+
+hostname "$NODE" 2>/dev/null || true
+echo "$NODE" > /etc/hostname
+grep -q " $NODE\$" /etc/hosts || echo "127.0.1.1 $NODE" >> /etc/hosts
+
+ln -sf "$DISK/k3s" /usr/local/bin/k3s
+for c in kubectl crictl ctr; do ln -sf k3s /usr/local/bin/$c; done
+install -m 755 "$DISK/bin/k8s-ready" /usr/local/bin/k8s-ready
+install -m 755 "$DISK/bin/web-demo" /usr/local/bin/web-demo
+mkdir -p /etc/kubernetes/demo && cp "$DISK/manifests/"* /etc/kubernetes/demo/
+install -m 644 "$DISK/profile.sh" /etc/profile.d/k8s.sh
+# Debian's root .bashrc does not read /etc/profile.d for non-login shells.
+grep -q k8s.sh /root/.bashrc 2>/dev/null || echo '. /etc/profile.d/k8s.sh' >> /root/.bashrc
+cat > /etc/k8s-node <<EOF
+K8S_NODE=$NODE
+K8S_ROLE=$ROLE
+K8S_IP=$IP
+K8S_FIRST=$FIRST
+EOF
+
+if [ -n "$IP" ]; then
+	# The cluster network: tap0, bridged to the page, which switches frames
+	# between the nodes. The default route only gives k3s an interface to
+	# pick; nothing answers at .254 (there is no internet).
+	ip tuntap add tap0 mode tap
+	setsid -f "$DISK/bin/tapbridge" -dev tap0 -port "$PORT" >>/var/log/tapbridge.log 2>&1 </dev/null
+	sleep 0.2
+	ip addr add "$IP/24" dev tap0
+	ip link set tap0 up
+	ip route add default via 10.99.0.254 dev tap0
+	NETARGS="--node-ip $IP --flannel-iface tap0"
+elif ! ip route show default | grep -q .; then
+	# One node, no network: k3s needs a default route to pick the node's
+	# address, so give it a dummy interface with the address unkernel's NIC
+	# would have had.
+	ip link add k8s0 type dummy
+	ip addr add 10.0.2.15/24 dev k8s0
+	ip link set k8s0 up
+	ip route add default via 10.0.2.2 dev k8s0
+	NETARGS=""
+else
+	NETARGS=""
+fi
+
+COMMON="--node-name $NODE --kubelet-arg=image-gc-high-threshold=100 $NETARGS"
+if [ "$ROLE" = agent ]; then
+	K3S_ARGS="agent --server https://$SERVER:6443 --token $TOKEN $COMMON"
+else
+	K3S_ARGS="server $COMMON --write-kubeconfig-mode 644 --disable traefik,servicelb,metrics-server,local-storage,gateway-api-crd"
+	if [ -n "$IP" ]; then
+		K3S_ARGS="$K3S_ARGS --token $TOKEN --advertise-address $IP --tls-san $IP"
+		if [ "$FIRST" = 1 ]; then
+			[ "$ETCD" != 1 ] || K3S_ARGS="$K3S_ARGS --cluster-init"
+		else
+			K3S_ARGS="$K3S_ARGS --server https://$SERVER:6443"
+		fi
+	fi
+fi
+
+rm -f /run/k8s-ready /run/k8s-failed
+mkdir -p "$DATA"
+mountpoint -q "$DATA" || mount -t tmpfs -o mode=755,size=75% k3s "$DATA"
+mkdir -p "$DATA/agent/images"
+for f in "$DISK"/images/*.tar; do ln -sf "$f" "$DATA/agent/images/"; done
+
+# Everything below runs in the background so the page's exec() returns.
+# Agents have no admin kubeconfig of their own: the page copies the first
+# control-plane node's to $KCFG once it exists (src/k8s.ts).
+setsid -f sh -c '
+	exec >>'"$LOG"' 2>&1 </dev/null
+	start() {
+		echo "[boot] starting k3s $(k3s --version | head -n 1): k3s '"$K3S_ARGS"'"
+		k3s '"$K3S_ARGS"' >>/var/log/k3s.log 2>&1 &
+		K3S=$!
+	}
+	export KUBECONFIG='"$KCFG"'
+	TRIES=1
+	alive() {
+		kill -0 $K3S 2>/dev/null && return 0
+		# A control-plane node joining etcd can lose a race with another
+		# member change; it starts over (from an empty datastore) a few times.
+		if [ '"$ROLE"' = server ] && [ '"$FIRST"' = 0 ] && [ $TRIES -lt 5 ]; then
+			TRIES=$((TRIES + 1))
+			echo "[boot] k3s exited while joining; retrying ($TRIES)"
+			rm -rf '"$DATA"'/server/db
+			sleep 5
+			start
+			return 0
+		fi
+		echo "[boot] k3s exited; the end of /var/log/k3s.log:"
+		tail -n 5 /var/log/k3s.log
+		: > /run/k8s-failed
+		exit 1
+	}
+	if [ '"$ROLE"' = server ] && [ '"$FIRST"' = 0 ]; then
+		echo "[boot] waiting for the control plane at '"$AFTER"'"
+		until curl -sk -m 5 -o /dev/null https://'"$AFTER"':6443/cacerts; do sleep 2; done
+	fi
+	start
+	ready_nodes() {
+		kubectl get nodes --no-headers 2>/dev/null | awk "\$2 ~ /^Ready/ { n++ } END { print n + 0 }"
+	}
+	until [ -s "$KUBECONFIG" ] && kubectl get node '"$NODE"' -o "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}" 2>/dev/null | grep -qx True; do
+		alive
+		sleep 2
+	done
+	echo "[boot] node '"$NODE"' is Ready"
+	if [ '"$DEMO"' = 1 ]; then
+		WAITED=0
+		while [ "$(ready_nodes)" -lt '"$NODES"' ] && [ $WAITED -lt 600 ]; do
+			alive
+			sleep 2
+			WAITED=$((WAITED + 2))
+		done
+		echo "[boot] $(ready_nodes) of '"$NODES"' nodes Ready"
+		until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
+		echo "[boot] running web-demo"
+		WEB_REPLICAS='"$NODES"' web-demo 2>&1 | tee /var/log/web-demo.log
+	fi
+	: > /run/k8s-ready
+	echo "[boot] ready"
+'

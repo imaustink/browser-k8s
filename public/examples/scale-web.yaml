@@ -1,0 +1,28 @@
+# An example exercise: the web Deployment starts with one replica, and the
+# learner scales it to three and exposes it.
+title: Scale and expose a Deployment
+setup:
+  manifests:
+    - url: web.yaml
+  ready:
+    - rollout: deployment/web
+validate:
+  label: Check my work
+checks:
+  - name: The web Deployment runs 3 replicas
+    field: deployment/web
+    jsonpath: "{.status.readyReplicas}"
+    equals: 3
+    hint: kubectl scale deployment web --replicas 3
+  - name: All 3 web Pods are Ready
+    pods: app=web
+    count: 3
+  - name: A NodePort Service called web exists
+    field: service/web
+    jsonpath: "{.spec.type}"
+    equals: NodePort
+    hint: kubectl expose deployment web --port 80 --type NodePort
+  - name: The Service answers on its NodePort
+    run: curl -s localhost:$(kubectl get svc web -o jsonpath='{.spec.ports[0].nodePort}')
+    expect:
+      contains: Welcome to nginx

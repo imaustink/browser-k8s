@@ -1,163 +1,234 @@
 # browser-k8s
 
-Run a real Kubernetes control plane **entirely inside a browser tab** — with no
+Run a real Kubernetes cluster **entirely inside a browser tab**, with no
 server behind it.
 
 > **This is not a web terminal connected to a remote Kubernetes cluster.** There
 > is no backend API, no remote node, and nothing your `kubectl` commands talk to
 > over the network. The only thing served is **static files** (GitHub Pages on
-> the live demo). The whole cluster runs client-side in an emulated x86 VM in
-> your tab — reload the page and it's gone.
+> the live demo). The whole cluster runs client-side, in a Linux machine in your
+> tab. Reload the page and it's gone.
 
-![Nginx Demo](./img/nginx-demo.png)
+![A three-node cluster booting, with the demo page in the preview](./img/nginx-demo.png)
 
 **▶ Try it live: <a href="https://imaustink.github.io/browser-k8s/" target="_blank">https://imaustink.github.io/browser-k8s/</a>**
 
+> [!IMPORTANT]
+> **Browser support: Chrome or Edge 137+, or Firefox 153+, on a desktop.
+> Safari 26 and earlier are not supported**, and neither is any browser on
+> iPhone or iPad running iOS 26 or earlier (they all use Safari's engine). The
+> guest needs WebAssembly JSPI, which Safari only gets in version 27. The page
+> checks for it and shows a message instead of booting when it's missing.
+> Safari 27 has JSPI and passed our end-to-end test in WebKit 27.2, as did
+> Chrome 158 and Firefox 159.
+
 browser-k8s is a **training tool**: a self-contained, zero-setup sandbox for
-learning Kubernetes and practicing `kubectl`. A user types `kubectl` into an
-in-page terminal, and those commands run inside an x86 Linux VM emulated by
-[v86](https://github.com/copy/v86), talking to a real `kube-apiserver` **that
-runs in the tab** — not a remote server — backed by SQLite (via
-[kine](https://github.com/k3s-io/kine)) instead of etcd. A real `kubelet` +
-`containerd` run inside the VM, so pods actually execute containers on a genuine
-node. Nothing is provisioned server-side and no request ever leaves the browser,
-so learners get a throwaway cluster they can break and reset freely.
+learning Kubernetes and practicing `kubectl`. You type into an in-page
+terminal, and your commands run in a real Linux kernel compiled to
+WebAssembly ([unkernel](https://github.com/pithings/unkernel)), running a
+Debian userland and [k3s](https://k3s.io/): a real `kube-apiserver`, a real
+`kubelet`, and `containerd` running real containers. A launcher lets you pick
+the cluster's shape first: one node, or several (control-plane and worker
+nodes, each its own Linux VM with its own CPUs and memory) joined over a
+network that lives inside the page. Nothing is provisioned server-side and
+no request ever leaves the browser, so learners get a throwaway cluster they
+can break and reset freely.
 
 **There is no server-side infrastructure of any kind.** Hosting the app is just
-static file serving — the live demo is plain GitHub Pages, and locally it's a
-tiny static server that only adds the COOP/COEP headers v86 needs. The whole
-cluster — control plane and a real container-running node — boots unattended
-inside a single browser tab. See [plan.md](plan.md) for the original design and
+static file serving: the live demo is plain GitHub Pages, and locally it's a
+tiny static server that adds the COOP/COEP headers the guest's CPUs need. See
 [docs/how-it-works.md](docs/how-it-works.md) for the architecture.
 
 ## Repository layout
 
-| Path                | What it is                                                        |
-| ------------------- | ---------------------------------------------------------------- |
-| `index.html`, `src/`| The web frontend: v86 emulator + xterm.js terminal               |
-| `server/`           | Zero-dep static server that sends the required COOP/COEP headers |
-| `scripts/`          | `setup-assets.mjs` copies v86 runtime files into `public/v86/`   |
-| `build/`            | Pipeline that builds the Alpine + Kubernetes guest image          |
-| `public/images/`    | Where guest disk images / snapshots are served from              |
+| Path                 | What it is                                                         |
+| -------------------- | ------------------------------------------------------------------ |
+| `index.html`, `src/` | The web frontend: launcher, unkernel nodes and the switch between them, terminals, Pod preview |
+| `build/`             | Builds the k8s disk (k3s + offline images), its guest scripts, and `tapbridge` (Go) |
+| `scripts/`           | Asset setup (downloads the Debian image) and the tests             |
+| `server/`            | Zero-dep static server with COOP/COEP headers and Range requests   |
+| `exercise.html`, `src/exercise/`, `public/embed.js`, `packages/browser-k8s/` | Exercises for training sites: a lab with setup, a ready indicator and checks ([docs/exercises.md](docs/exercises.md)) |
+| `spike/unkernel/`    | The spike that led to the move from v86 to unkernel, with results  |
 
-## Quick start (frontend)
+## Quick start
+
+Needs Node 24+, and for the k8s disk `crane`, Go and `mke2fs` (see
+[build/README.md](build/README.md)).
 
 ```sh
-npm install            # also copies v86 assets into public/v86/
-cp .env.example .env.local   # then point VITE_IMAGE_URL at a guest image
+npm install            # also downloads the Debian image (78 MB) into public/images/
+npm run build:disk     # builds public/images/k8s.ext4 (k3s + images, ~146 MB)
 npm run dev            # http://localhost:5173
 ```
 
-`npm run dev` and `npm start` both serve with the cross-origin isolation
-headers v86 needs for `SharedArrayBuffer`:
+Both `npm run dev` and `npm start` serve with the cross-origin isolation
+headers the guest needs (its CPUs run in workers on shared memory):
 
 ```
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-You need a guest image in `public/images/`. To verify the emulator + terminal
-plumbing, drop in any small v86-compatible Linux ISO as `linux.iso` (see
-[public/images/README.md](public/images/README.md)). For the actual
-Kubernetes node image, run the [build pipeline](build/README.md).
-
 ### Production
 
 ```sh
 npm run build          # typecheck + bundle into dist/
-npm start              # serves dist/ on :8080 with COOP/COEP headers
+npm start              # serves dist/ on :8080 with COOP/COEP headers and Range support
 ```
 
-## Building the Kubernetes node image
-
-The full pipeline (binaries → Alpine rootfs → bootable image)
-lives in [build/](build/):
+### Test
 
 ```sh
-cd build && ./build-image.sh
+npm test               # unit tests (Vitest, in Node): the launcher's config, the exercise
+                       # parser and checks, the switch, telemetry parsing, <k8s-exercise>
+npm run typecheck      # the app, and the tests with Node's types
+npm run test:boot      # boots one node in Node, offline, and checks the cluster
+npm run test:cluster -- cp:2:2048,w:2:1024,w:2:1024   # several nodes in Node, joined over the switch:
+                                                      # cross-node Pods, DNS, NodePort, logs/exec
+npm run test:browser -- http://localhost:8080/   # Chrome, Firefox, WebKit: the launcher, one node and
+                                                 # three, kubectl, the preview, and the
+                                                 # unsupported-browser message without JSPI
+npm run test:exercise  # the exercise component on another site: inline in Chrome, its own window in
+                       # Firefox, inline everywhere on an isolated site (after npm run build)
+npm run test:mobile -- http://localhost:8080/   # phone sizes (Pixel in Chromium, iPhone in WebKit):
+                                                # nothing overflows, the diagram's narrow layout
 ```
 
-Then capture a boot snapshot via the toolbar's **Save snapshot** button so the
-page loads in seconds instead of cold-booting. Details and the two boot modes
-(9p filesystem vs. raw disk) are documented in [build/README.md](build/README.md).
+The browser tests need Playwright's browsers: `npx playwright-core install
+chromium firefox webkit`. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+runs all of them on every pull request, except `test:boot` and `test:cluster`.
 
-## Toolbar
+To try it on a phone or another computer on your network, `npm run dev:lan`
+serves over HTTPS with a self-signed certificate: the cluster needs a secure
+context, which plain `http://` to an IP address isn't.
 
-- **Save snapshot** — capture the running VM state as `preboot.bin` (used for
-  fast boot; serve it and set `VITE_INITIAL_STATE=/preboot.bin`).
-- **Restore** — load a previously saved snapshot.
-- **Reset** — reboot the VM.
+## Using it
 
-## Quick test
+![The launcher: presets, the node list, and the totals against this device](./img/launcher.png)
 
-Once the node is **Ready**, run `web-demo` in the VM's terminal for a one-command
-smoke test. It applies a baked-in nginx Deployment (the `web-deployment.yaml`
-manifest at `/etc/kubernetes/demo/`), waits for the Pod, and prints where it
-landed:
+The page opens on a launcher. Pick a preset (a single node, a control plane
+with two workers, or three control-plane nodes with a worker), or build your
+own: up to six nodes, each a control-plane node or a worker, with 2–8 CPUs and
+1–4 GiB of memory. The launcher shows the totals against your device and warns
+about shapes that work badly (more virtual CPUs than cores, two control-plane
+nodes). Then launch.
+
+Every node is its own Linux VM (an unkernel instance with its own kernel,
+CPUs and memory) in the same tab. With one control-plane node, k3s keeps the
+cluster's state in SQLite; with more, in embedded etcd spread across them.
+The nodes sit on a network of their own, 10.99.0.0/24, which the page carries:
+each guest's `tap0` device is bridged to the page, and the page switches the
+Ethernet frames between them. Flannel runs Pod traffic over it as on any
+cluster.
+
+Each node has a terminal tab (a root shell on that node; kubectl works on all
+of them). While the cluster starts (about a minute for one node, 1–2 minutes
+for three or four) the first one shows progress, then the nodes and the demo:
 
 ```sh
-web-demo
+kubectl get nodes
+kubectl get pods -A
+kubectl run hello --image=busybox:1.37 --restart=Never -- echo hello
+kubectl logs hello
 ```
 
-Equivalent to applying `docker.io/browser-k8s/nginx:386` (`imagePullPolicy: Never`,
-so it runs fully offline), then `kubectl get pods -l app=web -o wide`. Hit the
-Pod with `wget -qO- http://<pod-ip>/`.
+At boot the page deploys an nginx demo (`web-demo`; its manifest is at
+`/etc/kubernetes/demo/web-demo.yaml`): a Deployment with one Pod per node and
+a NodePort Service on port 30080. nginx serves a page that draws how the
+cluster runs, from live state: every node's VM with its vCPU workers, memory,
+kernel, JIT and disk counters and its Pods, the switch between them, and the
+path the request that fetched the page took. It also lists curl commands to
+try in a node's terminal. It names the Pod, Pod IP and node that answered (from the
+downward API), so pressing Fetch again shows the Service picking Pods on
+different nodes. Drag the bar between the terminal and the preview to resize
+them (double-click resets it), or press Expand to give the preview the whole
+window.
+
+![The demo page: a diagram of browser-k8s, served by a Pod on worker-2](./img/demo-page.png)
+
+The panel under the terminal fetches a URL
+**from inside the first control-plane node**, so it can show a Pod IP, a
+Service IP, or a NodePort on localhost; it opens on `http://localhost:30080/`.
+Run `web-demo` again any time to redeploy it.
+
+The cluster's shape lives in the URL, so a reload brings the same cluster back
+and a link shares it: `?nodes=cp:2:2048,w:2:1024` (each node `cp` or `w`,
+CPUs, MiB) fills in the launcher, and `&launch=1` skips it. "New cluster" in
+the top bar goes back to the launcher. `?mem=` and `?cpus=` still size a
+single node.
+
+### Exercises for training sites
+
+`<k8s-exercise>` drops a lab into any page: a cluster that applies the
+exercise's manifests, shows when it's ready, and checks the learner's work
+with a button.
+
+```html
+<script src="https://imaustink.github.io/browser-k8s/embed.js" defer></script>
+<k8s-exercise src="exercises/scale-web.yaml"></k8s-exercise>
+```
+
+It's also on npm as [`browser-k8s`](packages/browser-k8s/): `import "browser-k8s"`.
+
+The exercise is YAML: setup manifests and commands, ready conditions, and
+checks (a resource exists, a rollout finished, Pods are Ready, a field's
+value, an HTTP answer, or any shell command). See
+[docs/exercises.md](docs/exercises.md), and the example in
+[public/examples/](public/examples/).
 
 ## What works / what doesn't
 
-Works: `kubectl apply/get/describe/delete/explain`, namespaces, RBAC,
-ConfigMaps/Secrets/Services (stored), Deployments/ReplicaSets/Jobs (real Pods
-run on the node), `scale`, `rollout`, and `kubectl logs`/`exec` against the real
-kubelet.
+Works: `kubectl apply/get/describe/delete/explain/edit`, namespaces, RBAC,
+ConfigMaps, Secrets, Services (ClusterIP and NodePort), Deployments,
+ReplicaSets, Jobs, DaemonSets, `scale`, `rollout`, CoreDNS, and `kubectl
+logs`/`exec` against the real kubelet. Standard `linux/arm64` images run
+unmodified.
 
-Doesn't: `kubectl port-forward`. Resource limits are stored and visible; CPU CFS
-quota is disabled (the emulated kernel lacks `CONFIG_CFS_BANDWIDTH`).
+Doesn't: `kubectl port-forward` to your own machine, Ingress (traefik is not
+included), LoadBalancer Services, and persistent volumes (local-storage is
+disabled).
 
 ## Limitations
 
-The main constraint is **memory**. The whole cluster runs in the RAM v86
-allocates to the emulated machine, which lives inside a single browser tab. The
-control plane, kubelet, containerd, and every Pod all share that budget, so only
-a handful of small workloads fit before the VM runs out of memory. This makes
-browser-k8s great for learning and experimentation, but not for running large or
-memory-hungry workloads.
+**Browsers.** See the note at the top: Chrome/Edge 137+ or Firefox 153+ on a
+desktop. Safari 26 and earlier are not supported.
 
-It also only supports **32-bit 386 container images**. The emulated CPU is i686,
-so every binary and workload must be built for `GOARCH=386`/i386; standard amd64
-images won't run on the node.
+**No registry.** Nothing in the tab can reach the network, so the node cannot
+pull images. A few images are baked into the k8s disk and imported at boot:
 
-There is also **no container registry**. Nothing in the tab can reach the
-network, so the node cannot pull images. Every image is built ahead of time,
-packaged into the VM, and imported into containerd at boot. Pods must therefore
-set `imagePullPolicy: Never` and reference an image that was baked in — anything
-else fails with `ErrImageNeverPull`.
+| Image                                  | Use                       |
+| -------------------------------------- | ------------------------- |
+| `docker.io/library/nginx:alpine`       | the demo, web servers     |
+| `docker.io/library/busybox:1.37`       | shells, jobs, one-offs    |
 
-## Adding an image to the VM
+Use them by tag. Avoid `:latest` (and plain `nginx` or `busybox`, which mean
+`:latest`): Kubernetes' default pull policy for `:latest` is `Always`, which
+fails offline with `ErrImagePull`. Any other tag defaults to `IfNotPresent`
+and uses the local copy. Anything else fails to pull.
 
-Images are built as `linux/386` docker-archive tarballs, copied into the guest
-image, and imported into containerd on boot. To add a new one:
+**Memory.** The cluster runs in its nodes' RAM (up to 4 GiB each), and the
+browser keeps every page a guest has touched until the tab closes. On one node
+k3s, containerd and CoreDNS take about 500 MiB; an idle nginx Pod about
+10 MiB, so small exercises fit with room to spare, but memory-hungry
+workloads (JVMs, databases) won't. A four-node HA cluster asks for 7 GiB in
+one tab.
 
-1. **Build and save the tarball.** Add a step to
-   [build/v86-image/build-images.sh](build/v86-image/build-images.sh) that builds
-   (or pulls) your image for `linux/386` and runs
-   `docker save <ref> -o images/<name>-386.tar`. Keep it small — it competes for
-   the VM's limited RAM and disk.
-2. **Copy it into the rootfs.** Add a `COPY images/<name>-386.tar
-   /var/lib/browser-k8s-images/<name>-386.tar` line to
-   [build/v86-image/Dockerfile](build/v86-image/Dockerfile), and include
-   `<name>-386.tar` in the tarball loop in
-   [build/v86-image/build-v86-image.sh](build/v86-image/build-v86-image.sh). The
-   boot script imports every `*.tar` under `/var/lib/browser-k8s-images/`
-   automatically.
-3. **Normalise the ref (if needed).** If containerd keeps a short image name,
-   add a `ctr -n k8s.io images tag <short> docker.io/<ref> 2>/dev/null || true`
-   line next to the others in [build/guest-init.sh](build/guest-init.sh) so Pods
-   can reference the fully-qualified `docker.io/...` name.
-4. **Rebuild the guest image:** `cd build/v86-image && ./build-v86-image.sh`,
-   then reload the browser tab.
-5. **Use it in a Pod** with `imagePullPolicy: Never`:
+**Several nodes, one tab.** The network between the nodes is the page, so
+they all live and die with the tab, and a frame takes several hops (guest,
+vsock, page, the other guest): fine for the cluster's own traffic and for
+requests between Pods, slow for bulk transfers. Each node is a full VM, so
+more nodes need more of your device's cores and memory.
 
-   ```yaml
-   image: docker.io/<ref>
-   imagePullPolicy: Never
-   ```
+**CPU.** Each guest runs aarch64 code through a JIT inside WebAssembly: fine
+for `kubectl` and small workloads, slow for anything compute-heavy. A lone
+node gets 4 CPUs by default on devices with 8 or more cores (it boots about
+10 s faster than with 2); beyond 4, more CPUs add little.
+
+## Adding an image
+
+1. Add its reference (with a tag that isn't `:latest`) to `IMAGES` in
+   [build/build-k8s-disk.sh](build/build-k8s-disk.sh), or pass it in
+   `EXTRA_IMAGES`. It's pulled for `linux/arm64`.
+2. Rebuild the disk with `npm run build:disk` and reload the page.
+3. Use it in a Pod by that reference. Keep images small: each one adds to the
+   download and to the guest's memory once it runs.

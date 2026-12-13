@@ -24,6 +24,8 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* Phones: the visible height, without the space the browser's bars cover. */
+  height: 100dvh;
 }
 
 #topbar {
@@ -36,6 +38,7 @@ body {
 }
 
 .brand {
+  white-space: nowrap;
   font-weight: 700;
   color: var(--accent);
   letter-spacing: 0.5px;
@@ -111,8 +114,54 @@ button:disabled {
   gap: 6px;
   padding: 8px 12px;
   background: var(--panel);
+  /* Its share of the workspace; the splitter sets --preview-size. */
+  flex: 0 0 var(--preview-size, 60%);
+  min-height: 0;
+}
+
+/* The bar between the terminal and the preview: drag it, or focus it and use
+   the arrow keys. */
+#splitter {
+  flex: none;
+  height: 8px;
+  cursor: row-resize;
+  background: var(--panel);
   border-top: 1px solid var(--border);
-  max-height: 40vh;
+  position: relative;
+  touch-action: none;
+}
+
+#splitter::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 40px;
+  height: 2px;
+  margin-left: -20px;
+  border-radius: 1px;
+  background: var(--border);
+  transition: background-color 120ms;
+}
+
+#splitter:hover::after,
+#splitter:focus-visible::after,
+body.resizing #splitter::after {
+  background: var(--accent);
+}
+
+#splitter:focus-visible {
+  outline: none;
+}
+
+/* While dragging, the iframe must not swallow the pointer. */
+body.resizing {
+  cursor: row-resize;
+  user-select: none;
+}
+
+body.resizing #http-frame {
+  pointer-events: none;
 }
 
 #http-form {
@@ -145,8 +194,461 @@ button:disabled {
 
 #http-frame {
   width: 100%;
-  height: 30vh;
+  flex: 1;
+  min-height: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: #fff;
+}
+
+/* Shown instead of booting when the browser can't run the guest (Safari < 27,
+   or any browser without WebAssembly JSPI). */
+.unsupported {
+  margin: 12px;
+  padding: 14px 16px;
+  border: 1px solid #8a6d1f;
+  border-radius: 8px;
+  background: #2a2312;
+  color: #f1dfa6;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.unsupported[hidden],
+#httppanel[hidden] {
+  display: none;
+}
+
+.unsupported .title {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+
+.unsupported p {
+  margin: 4px 0 0;
+}
+
+.unsupported .problems {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+/* --- Launcher ------------------------------------------------------------- */
+
+#launcher {
+  flex: 1;
+  overflow-y: auto;
+}
+
+#launcher[hidden],
+#workspace[hidden],
+.nodetabs[hidden],
+.topbar-link[hidden],
+.term-pane[hidden] {
+  display: none;
+}
+
+.launcher-inner {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 32px 20px 48px;
+}
+
+#launcher h1 {
+  font-size: 22px;
+  margin: 0 0 10px;
+  color: #e6ecf5;
+}
+
+#launcher .lead {
+  margin: 0 0 28px;
+  font-size: 13px;
+  line-height: 1.6;
+  opacity: 0.85;
+  max-width: 70ch;
+}
+
+.launcher-section {
+  margin-bottom: 26px;
+}
+
+.launcher-section h2 {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 10px;
+  opacity: 0.7;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+button.preset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+
+button.preset strong {
+  font-size: 13px;
+  color: #e6ecf5;
+}
+
+button.preset span {
+  opacity: 0.75;
+  line-height: 1.45;
+}
+
+button.preset.active {
+  border-color: var(--accent);
+  background: #13203a;
+}
+
+.node-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.node-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  opacity: 0.6;
+  padding: 0 8px 6px 0;
+}
+
+.node-table td {
+  padding: 5px 8px 5px 0;
+  border-top: 1px solid var(--border);
+}
+
+.node-table .node-name {
+  color: #e6ecf5;
+  white-space: nowrap;
+}
+
+.node-table select {
+  background: #0b0e14;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.node-table select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.node-table td:last-child {
+  text-align: right;
+}
+
+button.remove {
+  background: transparent;
+}
+
+.node-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.summary {
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.notes {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.notes li {
+  padding: 6px 10px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+}
+
+.notes li.warning {
+  background: #2a2312;
+  color: #f1dfa6;
+}
+
+.notes li.error {
+  background: #2f1518;
+  color: #f4b4b9;
+}
+
+.launch-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06101f;
+  font-weight: 700;
+  font-size: 14px;
+  padding: 8px 18px;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #6eb2ff;
+}
+
+.share-link,
+.topbar-link {
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.share-link:hover,
+.topbar-link:hover {
+  text-decoration: underline;
+}
+
+/* --- Workspace: node tabs above one terminal per node ----------------------- */
+
+#workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.nodetabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+button.nodetab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px 6px 0 0;
+  border-bottom: none;
+  background: transparent;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
+button.nodetab.active {
+  background: #000;
+  border-color: var(--border);
+}
+
+.nodetab .name {
+  color: #e6ecf5;
+}
+
+.nodetab .role,
+.nodetab .detail {
+  opacity: 0.55;
+  font-size: 11px;
+}
+
+.nodetab .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5b6475;
+}
+
+.nodetab[data-state="starting"] .dot {
+  background: #d9a72b;
+}
+
+.nodetab[data-state="ready"] .dot {
+  background: #3fb950;
+}
+
+.nodetab[data-state="failed"] .dot {
+  background: #f85149;
+}
+
+.term-pane {
+  height: 100%;
+}
+
+#terminal .term-pane .xterm,
+#terminal .term-pane .xterm-viewport,
+#terminal .term-pane .xterm-screen {
+  height: 100%;
+}
+
+/* Expand: the preview fills the workspace. */
+#workspace.preview-expanded #terminal,
+#workspace.preview-expanded #splitter,
+#workspace.preview-expanded .nodetabs {
+  display: none;
+}
+
+#workspace.preview-expanded #httppanel {
+  flex: 1;
+}
+
+/* --- Phones and narrow windows ---------------------------------------------- */
+
+@media (max-width: 640px) {
+  #topbar {
+    gap: 12px;
+    padding: 8px 10px;
+  }
+
+  .topbar-link,
+  .repo-link {
+    white-space: nowrap;
+  }
+
+  /* The status takes what's left and is cut short, on one line. */
+  .status {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .launcher-inner {
+    padding: 20px 14px 40px;
+  }
+
+  #launcher h1 {
+    font-size: 19px;
+  }
+
+  /* Each node becomes a card: its name and Remove, then its three settings,
+     labelled (the table header is hidden). */
+  .node-table thead {
+    display: none;
+  }
+
+  .node-table,
+  .node-table tbody {
+    display: block;
+  }
+
+  .node-table tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    padding: 10px 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .node-table td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .node-table td:first-child {
+    grid-column: 1 / 3;
+    align-self: center;
+  }
+
+  .node-table td:last-child {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .node-table td:nth-child(2)::before,
+  .node-table td:nth-child(3)::before,
+  .node-table td:nth-child(4)::before {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 11px;
+    opacity: 0.6;
+  }
+
+  .node-table td:nth-child(2)::before {
+    content: "Role";
+  }
+
+  .node-table td:nth-child(3)::before {
+    content: "CPUs";
+  }
+
+  .node-table td:nth-child(4)::before {
+    content: "Memory";
+  }
+
+  .node-table select {
+    width: 100%;
+    padding: 6px;
+  }
+
+  .node-actions {
+    flex-wrap: wrap;
+  }
+
+  .launch-row {
+    flex-wrap: wrap;
+  }
+
+  /* Node tabs: the name and state; the sizes are in the tab's title. */
+  .nodetab .role,
+  .nodetab .detail {
+    display: none;
+  }
+
+  button.nodetab {
+    padding: 6px 10px;
+  }
+
+  /* The preview bar: the address on its own line, the buttons under it. */
+  #httppanel {
+    padding: 6px 8px 8px;
+  }
+
+  #http-form {
+    flex-wrap: wrap;
+  }
+
+  #http-url {
+    flex: 1 1 100%;
+  }
+
+  #http-form button {
+    flex: 1;
+    padding: 6px 8px;
+  }
+
+  #http-status {
+    max-height: 3em;
+    overflow: hidden;
+  }
+
+  /* A taller grip, easier to catch with a finger. */
+  #splitter {
+    height: 16px;
+  }
+
+  #splitter::after {
+    top: 7px;
+  }
 }

@@ -1,21 +1,11 @@
 node_modules/
 dist/
 
-# Generated v86 runtime assets (copied from node_modules by setup-assets.mjs)
-public/v86/
-
-# Guest images and snapshots are large build artifacts, not source
-public/images/*.iso
-public/images/*.img
-public/images/*.bin
-public/preboot.bin
-build/bin/
-build/rootfs/
-build/*.img
-build/*.tar
-
-# Kubernetes source clone used to cross-compile the linux/386 binaries
-build/.k8s-src/
+# Guest images: downloaded (debian.erofs, npm run setup) or built
+# (k8s.ext4, npm run build:disk). Large build artifacts, not source.
+public/images/*.erofs
+public/images/*.ext4
+build/.cache/
 
 # Local env
 .env.local
@@ -24,17 +14,21 @@ build/.k8s-src/
 # Editor / OS
 .DS_Store
 
-# v86 generated rootfs
-build/v86-image/bin/
-build/v86-image/guest-init.sh
-build/v86-image/images/
+# Leftovers from the v86 pipeline (removed); ignored so old checkouts stay clean
+public/v86/
 public/images/v86-k8s/
-
-# Packaged rootfs for Pages deploys (see npm run package:rootfs)
+public/images/*.iso
+public/images/*.img
+public/images/*.bin
+public/preboot.bin
+build/bin/
+build/rootfs/
+build/v86-image/
+build/.k8s-src/
 rootfs.tar
-
-# Packaged build inputs for CI rootfs builds (see npm run package:build-inputs)
 build-inputs.tar.gz
 
 # Playwright test artifacts
 .playwright-mcp
+packages/browser-k8s/embed.js
+packages/browser-k8s/*.tgz

@@ -1,0 +1,8 @@
+{
+  // The tests and the Vite/Vitest configs: the app's settings, plus Node's types.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"]
+  },
+  "include": [".", "../vitest.config.ts", "../vite.config.ts"]
+}

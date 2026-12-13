@@ -1,0 +1,94 @@
+# Checks every pull request and push to main.
+#
+#   checks: typecheck, unit tests (Vitest), the build, and packing the npm
+#           package.
+#   e2e:    builds the k8s disk, serves dist/, and boots real clusters in
+#           Playwright's Chromium, Firefox and WebKit: the app (one node and
+#           three), the exercise component on another site, and the UI at
+#           phone sizes.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Pack the npm package (browser-k8s)
+        working-directory: packages/browser-k8s
+        run: npm pack --dry-run
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install crane and e2fsprogs
+        run: |
+          set -euo pipefail
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y --no-install-recommends e2fsprogs
+
+      # npm ci runs postinstall, which downloads and checks debian.erofs.
+      - run: npm ci
+
+      - name: Cache k8s disk inputs (k3s, image tarballs)
+        uses: actions/cache@v4
+        with:
+          path: build/.cache
+          key: k8s-disk-${{ hashFiles('build/build-k8s-disk.sh') }}
+
+      - name: Build the k8s disk
+        run: npm run build:disk
+
+      - run: npm run build
+
+      - name: Install Playwright's browsers
+        run: npx playwright-core install --with-deps chromium firefox webkit
+
+      - name: Serve dist/
+        run: |
+          npm start > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:8080/ && exit 0; sleep 1; done
+          cat server.log; exit 1
+
+      - name: The app (Chromium, Firefox, WebKit)
+        run: npm run test:browser -- http://localhost:8080/
+
+      - name: The exercise component
+        run: npm run test:exercise
+
+      - name: Phone sizes
+        run: npm run test:mobile -- http://localhost:8080/

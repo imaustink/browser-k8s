@@ -1,0 +1,642 @@
+<!doctype html>
+<!--
+  The page the nginx demo serves (web-demo). nginx's entrypoint fills in
+  ${POD_NAME}, ${POD_IP}, ${NODE_NAME} and ${NODE_IP} at start (envsubst on
+  /etc/nginx/templates; web-demo.yaml sets them from the downward API), so it
+  knows which Pod, on which node, answered. Self-contained: no fonts or
+  scripts from the network.
+
+  The diagram is drawn from live state. In browser-k8s's preview the page
+  posts { type: "browser-k8s/hello" } to its parent, which then sends a
+  TelemetryState (src/telemetry.ts) about once a second: every node's VM
+  counters (unkernel's stats()), the switch's, kubectl's nodes, Pods and
+  Services, and the fetch that loaded this page. Anywhere else the page draws
+  what it knows from the downward API alone.
+
+  Grey everywhere; the one accent marks the path of the request that fetched
+  this page, and the Pod at its end.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Served by ${POD_NAME}</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --deep: #07090d;
+    --card: #11141c;
+    --raised: #1a1e28;
+    --line: rgba(238, 240, 245, 0.08);
+    --line-strong: rgba(238, 240, 245, 0.16);
+    --text: #eef0f5;
+    --text-2: #a3a9b8;
+    --muted: #7a8296;
+    --accent: #4d9fff;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 14px/20px var(--sans); }
+  .wrap { max-width: 1248px; margin: 0 auto; padding: 40px 24px 56px; }
+  code { font-family: var(--mono); font-size: 13px; color: var(--text); }
+
+  header { display: grid; grid-template-columns: 1fr auto; gap: 48px; align-items: start; }
+  h1 { margin: 0 0 12px; font-size: 32px; line-height: 1.15; font-weight: 500; letter-spacing: -0.01em; max-width: 22ch; }
+  .lede { margin: 0; color: var(--text-2); font-size: 15px; line-height: 22px; max-width: 60ch; }
+
+  .served { margin: 4px 0 0; padding-left: 24px; border-left: 1px solid var(--line-strong); }
+  .served dl { display: grid; grid-template-columns: auto auto; gap: 8px 20px; margin: 0; font-size: 13px; }
+  .served dt { color: var(--muted); }
+  .served dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
+  .served dd#pod, .served dd#node { color: var(--accent); }
+
+  section { margin-top: 56px; }
+  h2 { margin: 0 0 8px; font-size: 20px; line-height: 28px; font-weight: 500; }
+  .intro { margin: 0 0 24px; color: var(--text-2); max-width: 76ch; }
+  .offline { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+
+  .diagram { overflow-x: auto; }
+  .diagram svg { display: block; width: 100%; min-width: 960px; height: auto; font-variant-numeric: tabular-nums; }
+  .diagram svg.narrow { min-width: 0; }
+  .diagram text { font-family: var(--sans); }
+  .diagram .mono { font-family: var(--mono); }
+
+  /* The request, step by step. */
+  .steps { margin: 32px 0 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 16px; max-width: 92ch; }
+  .steps li { counter-increment: step; display: grid; grid-template-columns: 28px 1fr; gap: 12px; color: var(--text-2); }
+  .steps li::before { content: counter(step); width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--accent); color: var(--accent); font: 12px/20px var(--mono); text-align: center; }
+  .steps b { color: var(--text); font-weight: 500; }
+  .steps code { font-size: 12px; }
+
+  /* The pieces, defined. */
+  .terms { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 48px; margin: 0; }
+  .terms div { padding: 12px 0; border-top: 1px solid var(--line); }
+  .terms dt { color: var(--text); font-weight: 500; }
+  .terms dd { margin: 4px 0 0; color: var(--text-2); font-size: 13px; }
+
+  /* Commands to try. */
+  .tries { display: grid; gap: 24px; }
+  .try { display: grid; grid-template-columns: 300px 1fr; gap: 32px; align-items: start; }
+  .try p { margin: 0; color: var(--text-2); font-size: 13px; }
+  .try p b { display: block; color: var(--text); font-size: 14px; font-weight: 500; margin-bottom: 4px; }
+  pre { margin: 0; padding: 12px 16px; background: var(--deep); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; font: 13px/20px var(--mono); color: var(--text); }
+  pre .cmd { user-select: all; }
+  pre .cmd::before { content: "$ "; color: var(--muted); user-select: none; }
+  .aside { margin: 32px 0 0; padding-top: 24px; border-top: 1px solid var(--line); color: var(--text-2); font-size: 13px; max-width: 80ch; }
+  kbd { font: 12px var(--mono); color: var(--text); background: var(--raised); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; }
+
+  @media (max-width: 820px) {
+    .wrap { padding: 24px 16px 40px; }
+    header { grid-template-columns: 1fr; gap: 24px; }
+    h1 { font-size: 26px; }
+    .served { padding-left: 16px; }
+    section { margin-top: 40px; }
+    .terms { grid-template-columns: 1fr; }
+    .try { grid-template-columns: 1fr; gap: 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>This page came from a Pod running in your browser tab</h1>
+      <p class="lede">
+        No server is running this cluster. Every node is a Linux virtual machine running inside this tab, and the
+        diagram below is drawn from their live state: the CPUs, the kernel, the disks, the network, and the path
+        your request took to get this page.
+      </p>
+    </div>
+    <div class="served">
+      <dl>
+        <dt>Pod</dt><dd id="pod">${POD_NAME}</dd>
+        <dt>Pod IP</dt><dd id="podip">${POD_IP}</dd>
+        <dt>Node</dt><dd id="node">${NODE_NAME}</dd>
+        <dt>Node IP</dt><dd id="nodeip">${NODE_IP}</dd>
+      </dl>
+    </div>
+  </header>
+
+  <section>
+    <h2>How it runs</h2>
+    <p class="offline" id="offline" hidden>
+      Open this page in browser-k8s's preview to see the live cluster. This copy only knows the Pod that served it.
+    </p>
+    <div class="diagram"><svg id="diagram" role="img" aria-labelledby="diagram-title"><title id="diagram-title">The browser tab, the VMs that make up the cluster, and the path of the request that fetched this page</title></svg></div>
+
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <section>
+    <h2>The pieces</h2>
+    <dl class="terms">
+      <div><dt>unkernel</dt><dd>The Linux kernel compiled to WebAssembly: its scheduler, memory management, file systems and TCP/IP are real kernel code running as wasm, with a real MMU. Each node is one unkernel instance.</dd></div>
+      <div><dt>kwemu and its JIT</dt><dd>An arm64 CPU linked into that kernel. It runs ordinary Debian programs (k3s, containerd, nginx, curl) unmodified, and compiles their hot code to new WebAssembly modules while they run. The diagram counts those blocks.</dd></div>
+      <div><dt>Web Workers and shared memory</dt><dd>Each virtual CPU is a Web Worker. The workers share the VM's memory through a SharedArrayBuffer, which browsers only allow on a cross-origin isolated page, so the page is served with the headers for that.</dd></div>
+      <div><dt>JSPI</dt><dd>JavaScript Promise Integration lets WebAssembly pause and resume. The kernel uses it to switch between tasks on real stacks. Browsers without it, such as Safari, can't run the cluster.</dd></div>
+      <div><dt>kwblk and HTTP disks</dt><dd>The VMs' disks are files on the static server. A read the kernel makes becomes an HTTP Range request for just those blocks, and the browser's cache shares them between the nodes.</dd></div>
+      <div><dt>vsock and kwtty</dt><dd>A socket between a VM and the page, with no network involved. The terminals, the preview's <code>exec</code> and the network bridge all run over it.</dd></div>
+      <div><dt>tapbridge</dt><dd>A small Go program in each VM. It opens the node's network card, tap0, and copies every Ethernet frame over vsock to the page, and frames from the page back onto tap0.</dd></div>
+      <div><dt>The switch</dt><dd>An Ethernet switch written in JavaScript, on the page's main thread. It learns which node each MAC address is behind and forwards frames there, like the switch in a server rack.</dd></div>
+      <div><dt>flannel</dt><dd>Kubernetes' Pod network. Each node gets a Pod subnet, and packets between Pods on different nodes are wrapped in VXLAN (UDP port 8472) and sent between the nodes' tap0 addresses.</dd></div>
+      <div><dt>k3s</dt><dd>A complete Kubernetes in one program, unchanged. Control-plane nodes run the API server (with SQLite, or etcd when there are several), and every node runs the kubelet, containerd and kube-proxy.</dd></div>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Talk to the cluster with curl</h2>
+    <p class="intro">
+      Every terminal above is a root shell on one of the nodes, and from there <code>curl</code> reaches anything in
+      the cluster. Click a command to select it, then paste it into a terminal.
+    </p>
+
+    <div class="tries">
+      <div class="try">
+        <p><b>The Service, from any node</b>The demo's Service listens on port 30080 of every node, and kube-proxy sends each request to one of its Pods.</p>
+        <pre><span class="cmd">curl localhost:30080</span></pre>
+      </div>
+      <div class="try">
+        <p><b>This Pod, directly</b>Every Pod has its own IP address on the cluster network. This is the one that served this page.</p>
+        <pre><span class="cmd">curl <span id="cmd-podip">${POD_IP}</span></span></pre>
+      </div>
+      <div class="try">
+        <p><b>The Service's own address</b>Services also get a virtual IP inside the cluster, which kube-proxy balances across the Pods.</p>
+        <pre><span class="cmd">kubectl get pods -o wide</span>
+<span class="cmd">curl $(kubectl get svc web -o jsonpath='{.spec.clusterIP}')</span></pre>
+      </div>
+      <div class="try">
+        <p><b>The Kubernetes API</b><code>kubectl</code> is itself just an HTTP client. <code>kubectl proxy</code> handles the login, so plain curl can call the API.</p>
+        <pre><span class="cmd">kubectl proxy &amp;</span>
+<span class="cmd">curl localhost:8001/version</span>
+<span class="cmd">curl -s localhost:8001/api/v1/pods | grep podIP</span></pre>
+      </div>
+      <div class="try">
+        <p><b>From inside a Pod, by name</b>Pods find Services through the cluster's DNS. This starts a throwaway busybox Pod and fetches the demo by its name, <code>web</code>.</p>
+        <pre><span class="cmd">kubectl run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- http://web</span></pre>
+      </div>
+      <div class="try">
+        <p><b>Your own app</b>Deploy another nginx, give it a NodePort, and curl it.</p>
+        <pre><span class="cmd">kubectl create deployment hello --image=nginx:alpine</span>
+<span class="cmd">kubectl expose deployment hello --port 80 --type NodePort</span>
+<span class="cmd">curl localhost:$(kubectl get svc hello -o jsonpath='{.spec.ports[0].nodePort}')</span></pre>
+      </div>
+    </div>
+
+    <p class="aside">
+      The address bar above this preview works the same way: it runs <code>curl</code> on control-plane-1 and shows
+      the response here. Press <kbd>Fetch</kbd> again and you may get a Pod on a different node. With
+      <code>kubectl proxy</code> running on control-plane-1, try fetching <code>http://localhost:8001/api/v1/nodes</code>.
+    </p>
+  </section>
+
+</div>
+<script>
+(() => {
+  // Values nginx's entrypoint did not fill in (the page opened outside the cluster) read as a dash.
+  const filled = (v) => (v && v.charAt(0) !== "$" ? v : "—");
+  for (const el of document.querySelectorAll("#pod, #podip, #node, #nodeip, #cmd-podip")) el.textContent = filled(el.textContent);
+  const text = (id) => document.getElementById(id).textContent;
+  const ME = { pod: text("pod"), podIp: text("podip"), node: text("node"), nodeIp: text("nodeip") };
+
+  // ---- formatting ----------------------------------------------------------
+  const num = (n) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
+  const compact = (n) => (n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : num(n));
+  const bytes = (n) => {
+    if (n == null) return "—";
+    if (n < 1024) return n + " B";
+    const units = ["KB", "MB", "GB"];
+    let v = n / 1024, i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
+  };
+  const dur = (ms) => {
+    if (ms == null) return "—";
+    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    const p = (x) => String(x).padStart(2, "0");
+    return h ? h + ":" + p(m) + ":" + p(r) : m + ":" + p(r);
+  };
+  const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  // ---- SVG helpers ---------------------------------------------------------
+  const NS = "http://www.w3.org/2000/svg";
+  const C = {
+    text: "#eef0f5", text2: "#a3a9b8", muted: "#7a8296", accent: "#4d9fff",
+    line: "rgba(238,240,245,0.08)", strong: "rgba(238,240,245,0.16)",
+    bg: "#0b0e14", card: "#11141c", raised: "#1a1e28", deep: "#07090d",
+  };
+  const svg = document.getElementById("diagram");
+  const el = (name, attrs, parent = svg) => {
+    const e = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+    parent.appendChild(e);
+    return e;
+  };
+  const t = (x, y, s, attrs = {}, parent = svg) => {
+    const e = el("text", { x, y, fill: C.text2, "font-size": 12, ...attrs }, parent);
+    e.textContent = s;
+    return e;
+  };
+  const box = (x, y, w, h, attrs = {}) => el("rect", { x, y, width: w, height: h, rx: 10, fill: C.raised, stroke: C.line, ...attrs });
+  const line = (x1, y1, x2, y2, attrs = {}) => el("line", { x1, y1, x2, y2, stroke: C.strong, "stroke-width": 1.5, ...attrs });
+  const marker = (x, y, n) => {
+    el("circle", { cx: x, cy: y, r: 9, fill: C.bg, stroke: C.accent, "stroke-width": 1.2 });
+    t(x, y + 4, String(n), { "text-anchor": "middle", fill: C.accent, "font-size": 11, class: "mono" });
+  };
+
+  // ---- the model: live state from the page around this frame, or what this Pod knows ----
+  function model(S) {
+    const live = !!S;
+    const nodes = live && S.nodes.length
+      ? S.nodes
+      : [{ name: ME.node, ip: ME.nodeIp, role: ME.node.indexOf("control-plane") === 0 ? "server" : "agent", state: "ready", cpus: null, memoryMiB: null }];
+    const k8s = (live && S.k8s) || null;
+    const servers = nodes.filter((n) => n.role === "server").length;
+    const pods = (name) =>
+      k8s ? k8s.pods.filter((p) => p.node === name) : name === ME.node ? [{ namespace: "default", name: ME.pod, ip: ME.podIp }] : [];
+    const first = nodes[0];
+    const served = nodes.find((n) => n.name === ME.node) || null;
+    const web = k8s && k8s.services.find((s) => s.name === "web");
+    return {
+      live, nodes, k8s, servers, pods, first, served, web,
+      cross: !!served && served.name !== first.name,
+      info: (name) => (k8s && k8s.nodes.find((n) => n.name === name)) || null,
+      port: (name) => (live && S.switch.ports.find((p) => p.name === name)) || null,
+      fetch: live ? S.fetch : null,
+      page: live ? S.page : null,
+      sw: live ? S.switch : null,
+    };
+  }
+
+  // ---- the diagram -----------------------------------------------------------
+  // Wide: a 1200-unit drawing, scaled to the page. Narrow (a phone, or a narrow
+  // preview): drawn at the frame's own width, with the nodes stacked and the
+  // switch below them, joined to each node by a rail on the left.
+  const PAD = 24, GAP = 16;
+  let W = 1200, INNER = W - 2 * PAD, NARROW = false;
+
+  // Text clipped with an ellipsis to fit maxW (measured, so any font works).
+  const tfit = (x, y, s, maxW, attrs = {}) => {
+    const e = t(x, y, s, attrs);
+    if (maxW > 0 && e.getComputedTextLength() > maxW) {
+      let lo = 0, hi = s.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        e.textContent = s.slice(0, mid) + "…";
+        if (e.getComputedTextLength() <= maxW) lo = mid; else hi = mid - 1;
+      }
+      e.textContent = s.slice(0, lo).trimEnd() + "…";
+    }
+    return e;
+  };
+
+  function draw(S) {
+    const M = model(S);
+    const avail = svg.parentNode.clientWidth;
+    NARROW = avail > 0 && avail < 720;
+    W = NARROW ? Math.max(300, Math.floor(avail)) : 1200;
+    INNER = W - 2 * PAD;
+    svg.classList.toggle("narrow", NARROW);
+    for (const child of [...svg.childNodes]) if (child.nodeName !== "title" && child.nodeName !== "defs") svg.removeChild(child);
+    const deferred = []; // markers and accent lines drawn last, on top
+
+    // Static web server.
+    const origin = M.page ? M.page.origin : location.origin === "null" ? "the site browser-k8s is served from" : location.origin;
+    const files = [["index.html, JS", ""], ["kernel.wasm", "13 MB"], ["debian.erofs", "78 MB"], ["k8s.ext4", "148 MB"]];
+    const server = box(0, 0, W, 72, { fill: C.card });
+    t(20, 28, "Static web server", { fill: C.text, "font-size": 14 });
+    let srvH = 72;
+    if (NARROW) {
+      tfit(20, 50, origin + "  ·  the only server involved", W - 40, { fill: C.muted });
+      // The files, left to right, wrapping.
+      let fx = 20, fy = 74;
+      for (const [name, size] of files) {
+        const g = el("g", {});
+        const nm = t(0, 0, name, { fill: C.text, class: "mono" }, g);
+        let w = nm.getComputedTextLength();
+        if (size) w += 6 + t(w + 6, 0, size, { fill: C.muted, class: "mono" }, g).getComputedTextLength();
+        if (fx > 20 && fx + w > W - 20) { fx = 20; fy += 20; }
+        g.setAttribute("transform", "translate(" + fx + "," + fy + ")");
+        fx += w + 20;
+      }
+      srvH = fy + 18;
+      server.setAttribute("height", srvH);
+    } else {
+      t(20, 50, origin + "  ·  the only server involved: it hands out files", { fill: C.muted });
+      let fx = W - 20;
+      for (const [name, size] of files.slice().reverse()) {
+        const s = t(fx, 40, size, { "text-anchor": "end", fill: C.muted, class: "mono" });
+        const sw = size ? s.getComputedTextLength() + 6 : 0;
+        const nm = t(fx - sw, 40, name, { "text-anchor": "end", fill: C.text, class: "mono" });
+        fx -= sw + nm.getComputedTextLength() + 28;
+      }
+    }
+
+    // Downloads into the tab.
+    const readAll = M.live ? M.nodes.reduce((s, n) => s + ((n.block && n.block.bytesRead) || 0), 0) : null;
+    const notes = NARROW
+      ? ["kernel.wasm is downloaded and compiled once,", "and every VM shares the compiled module.", "Disks are read in blocks with HTTP Range requests", M.live ? bytes(readAll) + " read so far" : null].filter(Boolean)
+      : ["kernel.wasm is downloaded and compiled once, and every VM shares the compiled module",
+         "Disks are read a block at a time with HTTP Range requests, only where a kernel reads" + (M.live ? "  ·  " + bytes(readAll) + " read so far" : "")];
+    const arrowX = NARROW ? 28 : 200;
+    notes.forEach((s, i) => tfit(arrowX + 16, srvH + 24 + i * 18, s, W - arrowX - 24, {}));
+    const tabY = srvH + 24 + notes.length * 18 + (NARROW ? 12 : 16);
+    line(arrowX, srvH, arrowX, tabY - 4, { "marker-end": "url(#arrow)" });
+
+    // The browser tab.
+    const tabHead = 40;
+    // (its height is known only at the end: drawn into a group inserted first)
+    const tabFrame = el("g", {});
+    for (const cx of [24, 42, 60]) el("circle", { cx, cy: tabY + 20, r: 5, fill: "#2a2f3b" });
+    const pillW = NARROW ? W - 100 : 400;
+    const pillX = NARROW ? 80 : (W - pillW) / 2;
+    box(pillX, tabY + 10, pillW, 20, { rx: 6, fill: C.raised, stroke: "none" });
+    tfit(pillX + pillW / 2, tabY + 24, M.page ? M.page.origin.replace(/^https?:\/\//, "") : "browser-k8s", pillW - 16, { "text-anchor": "middle", fill: C.muted, class: "mono" });
+    const pageInfo = M.page
+      ? "cross-origin isolated: " + (M.page.isolated ? "yes" : "no") + "  ·  JSPI: " + (M.page.jspi ? "yes" : "no") + "  ·  " + M.page.cores + " CPU threads"
+      : null;
+    let mainY = tabY + tabHead + 36;
+    if (pageInfo && NARROW) {
+      tfit(PAD, tabY + tabHead + 24, pageInfo, INNER, { fill: C.muted });
+      mainY += 24;
+    } else if (pageInfo) {
+      t(W - 20, tabY + 24, pageInfo, { "text-anchor": "end", fill: C.muted });
+    }
+
+    // Main thread: what the page itself runs.
+    t(PAD, mainY - 12, "Main thread: the page", { fill: C.muted });
+    const mains = [
+      ["Preview: this frame", "a sandboxed iframe; the response goes in as srcdoc",
+        M.fetch ? "last fetch " + num(M.fetch.ms) + " ms  ·  HTTP " + M.fetch.status + "  ·  " + bytes(M.fetch.bytes) : "shows what curl fetched"],
+      ["Terminals", "xterm.js, one login shell per node", "bash on a pty, over vsock to kwtty in the VM"],
+      ["unkernel SDK", "createKernel() once per node, in workers", "exec(), spawn(), and vsock listeners"],
+    ];
+    // Narrow: stacked, the preview last, so the request goes straight down from it.
+    const order = NARROW ? [1, 2, 0] : [0, 1, 2];
+    const mw = NARROW ? INNER : (INNER - 2 * GAP) / 3;
+    const mainH = NARROW ? 72 : 80;
+    let preview = null;
+    order.forEach((i, k) => {
+      const [a, b, c] = mains[i];
+      const x = NARROW ? PAD : PAD + k * (mw + GAP);
+      const y = NARROW ? mainY + k * (mainH + 12) : mainY;
+      if (i === 0) preview = { x, y, w: mw, h: mainH };
+      box(x, y, mw, mainH, i === 0 ? { stroke: C.accent, "stroke-width": 1.2 } : {});
+      const top = NARROW ? 22 : 24, step = NARROW ? 19 : 20;
+      tfit(x + 16, y + top, a, mw - 32, { fill: i === 0 ? C.accent : C.text, "font-size": 13 });
+      tfit(x + 16, y + top + step, b, mw - 32, { fill: C.muted });
+      tfit(x + 16, y + top + 2 * step, c, mw - 32, { fill: i === 0 && M.fetch ? C.text2 : C.muted, class: i === 0 && M.fetch ? "mono" : null });
+    });
+    const mainBottom = NARROW ? preview.y + mainH : mainY + mainH;
+
+    // The nodes: one VM each.
+    const n = M.nodes.length;
+    const cols = NARROW ? 1 : n === 1 ? 2 : n <= 3 ? n : n === 4 ? 2 : 3;
+    const RAIL = NARROW ? 20 : 0; // narrow: room for the rail to the switch
+    const cw = (INNER - RAIL - (cols - 1) * GAP) / cols;
+    const rows = Math.ceil(n / cols);
+    const gridTop = mainBottom + (NARROW ? 84 : 72);
+    // Narrow: right of the request's arrows, which cross the space above the nodes.
+    if (NARROW) tfit(PAD + RAIL + 56 + 34, gridTop - 12, "One VM per node, a worker per vCPU", W - PAD - RAIL - 56 - 34 - 8, { fill: C.muted });
+    else t(W - PAD, gridTop - 12, "Web Workers: one VM per node, one worker per virtual CPU", { "text-anchor": "end", fill: C.muted });
+
+    const ROW = 22, HEAD = 56, MAXPODS = 8, NROWS = NARROW ? 9 : 8;
+    const podRows = (node) => Math.min(Math.max(M.pods(node.name).length, 1), MAXPODS) + (M.pods(node.name).length > MAXPODS ? 1 : 0);
+    const heightOf = (node) => HEAD + 8 + NROWS * ROW + 16 + 24 + podRows(node) * 20 + 12;
+    const BUS_GAP = 56, BUS_H = NARROW ? 72 : 48;
+    let cards, busY;
+    if (NARROW) {
+      let y = gridTop;
+      cards = M.nodes.map((node) => {
+        const card = { node, x: PAD + RAIL, y, h: heightOf(node), row: 0, stubY: y + 30 };
+        y += card.h + GAP;
+        return card;
+      });
+      busY = y - GAP + 40;
+    } else {
+      const rowH = [];
+      for (let r = 0; r < rows; r++) rowH.push(Math.max(...M.nodes.slice(r * cols, r * cols + cols).map(heightOf)));
+      busY = gridTop + rowH[0] + BUS_GAP;
+      const row1Top = busY + BUS_H + BUS_GAP;
+      cards = M.nodes.map((node, i) => {
+        const r = Math.floor(i / cols), c = i % cols;
+        const x = PAD + c * (cw + GAP);
+        return { node, x, y: r === 0 ? gridTop : row1Top, h: rowH[r], row: r, tapX: x + 40 };
+      });
+    }
+    const railX = PAD + 6;
+
+    for (const card of cards) {
+      const { node, x, y, h } = card;
+      const isServed = M.served && node.name === M.served.name;
+      const info = M.info(node.name);
+      const port = M.port(node.name);
+      box(x, y, cw, h, isServed ? { stroke: C.accent, "stroke-width": 1.5, fill: C.raised } : {});
+      const nameEl = t(x + 16, y + 26, node.name, { fill: isServed ? C.accent : C.text, "font-size": 14, class: "mono" });
+      const state = { booting: "booting", starting: "starting k3s", ready: "Ready", failed: "failed" }[node.state] || node.state;
+      tfit(x + cw - 16, y + 26, (node.role === "server" ? "control plane" : "worker") + "  ·  " + state, cw - 44 - nameEl.getComputedTextLength(), { "text-anchor": "end", fill: C.muted });
+      t(x + 16, y + 44, node.ip + " on tap0", { fill: C.muted, class: "mono" });
+
+      const rowsData = [
+        ["vCPUs", null],
+        ["Memory", node.memoryMiB != null ? num(node.memoryMiB) + " MiB, shared by its workers" : "shared by its workers"],
+        ["Kernel", "Linux " + (info ? info.kernel : "7.x") + ", compiled to wasm"],
+        ["Running", node.uptimeMs != null ? "up " + dur(node.uptimeMs) + "  ·  " + compact(node.switches) + " task switches" : "—"],
+        ["JIT", node.jit ? num(node.jit.compiled) + " arm64 blocks → " + bytes(node.jit.bytes) + " of wasm" : "arm64 code compiled to wasm as it runs"],
+        ["Disks", "2 over HTTP" + (node.block ? "  ·  " + bytes(node.block.bytesRead) + " read" : "")],
+        ["vsock", node.vsock ? node.vsock.open + (node.vsock.open === 1 ? " stream" : " streams") + "  ·  " + bytes(node.vsock.bytesIn + node.vsock.bytesOut) + " moved" : "shells, exec, and the network bridge"],
+        ["k3s", (node.role === "server" ? "server, " + (M.servers > 1 ? "etcd" : "SQLite") : "agent") + (info ? "  ·  " + info.kubelet : "")],
+      ];
+      // Narrow: the network bridge is a row, not a label on the line to the switch.
+      if (NARROW) rowsData.push(["Network", "tap0 → tapbridge → vsock :5555" + (port ? "  ·  " + num(port.rxFrames) + " frames out, " + num(port.txFrames) + " in" : "")]);
+      const valueX = NARROW ? 88 : 96;
+      rowsData.forEach(([label, value], i) => {
+        const ry = y + HEAD + 8 + i * ROW + 15;
+        t(x + 16, ry, label, { fill: C.muted });
+        const marked = label === "k3s" && node.name === M.first.name && M.served;
+        if (label === "vCPUs") {
+          const cpus = node.cpus || 0;
+          const step = Math.min(50, Math.floor((cw - valueX - 16) / Math.max(cpus, 1)));
+          for (let k = 0; k < cpus; k++) {
+            box(x + valueX + k * step, ry - 13, step - 6, 18, { rx: 4, fill: C.card });
+            t(x + valueX + k * step + (step - 6) / 2, ry, step >= 44 ? "cpu" + k : String(k), { "text-anchor": "middle", fill: C.text2, "font-size": 11, class: "mono" });
+          }
+          const after = x + valueX + cpus * step + (cpus ? 4 : 0);
+          if (after + 90 < x + cw - 16) t(after, ry, "Web Workers", { fill: C.muted });
+        } else {
+          tfit(x + valueX, ry, value, cw - valueX - 16 - (marked ? 28 : 0), { fill: C.text2 });
+        }
+        if (marked) deferred.push(() => marker(x + cw - 20, ry - 4, 2));
+      });
+
+      // Pods on this node.
+      const py = y + HEAD + 8 + NROWS * ROW + 16;
+      line(x + 16, py - 8, x + cw - 16, py - 8, { stroke: C.line, "stroke-width": 1 });
+      t(x + 16, py + 10, "Pods", { fill: C.muted });
+      if (info) tfit(x + cw - 16, py + 10, "Pod subnet " + info.podCIDR, cw - 80, { "text-anchor": "end", fill: C.muted, class: "mono" });
+      const list = M.pods(node.name);
+      const shown = list.slice(0, MAXPODS);
+      if (!list.length) t(x + 16, py + 34, M.k8s ? "none yet" : "—", { fill: C.muted });
+      shown.forEach((p, i) => {
+        const yy = py + 34 + i * 20;
+        const me = p.name === ME.pod;
+        if (me) {
+          box(x + 8, yy - 14, cw - 16, 20, { rx: 6, fill: C.card, stroke: C.accent, "stroke-width": 1.2 });
+          deferred.push(() => marker(x + cw - 20, yy - 4, M.cross ? 4 : 3));
+        }
+        const ip = t(x + cw - (me ? 36 : 16), yy, p.ip === "<none>" ? "" : p.ip, { "text-anchor": "end", fill: me ? C.accent : C.muted, class: "mono" });
+        tfit(x + 16, yy, (p.namespace === "default" ? "" : p.namespace + "/") + p.name, cw - 44 - ip.getComputedTextLength() - (me ? 20 : 0), { fill: me ? C.accent : C.text2, class: "mono" });
+      });
+      if (list.length > MAXPODS) t(x + 16, py + 34 + MAXPODS * 20, "and " + (list.length - MAXPODS) + " more", { fill: C.muted });
+
+      // tap0 to the switch.
+      if (NARROW) {
+        line(railX, card.stubY, x, card.stubY);
+      } else {
+        const above = card.row === 0;
+        const y1 = above ? y + h : busY + BUS_H;
+        const y2 = above ? busY : y;
+        line(card.tapX, y1, card.tapX, y2);
+        const ly = (y1 + y2) / 2;
+        t(card.tapX + 10, ly - 3, "tap0 → tapbridge → vsock :5555", { fill: C.muted, "font-size": 11, class: "mono" });
+        if (port) t(card.tapX + 10, ly + 12, num(port.rxFrames) + " frames out, " + num(port.txFrames) + " in", { fill: C.muted, "font-size": 11 });
+      }
+    }
+    if (NARROW) line(railX, cards[0].stubY, railX, busY);
+
+    // The switch.
+    box(PAD, busY, INNER, BUS_H, { fill: C.card, stroke: C.strong });
+    const macs = M.sw ? M.sw.ports.reduce((s, p) => s + p.macs, 0) : 0;
+    if (NARROW) {
+      t(PAD + 16, busY + 24, "Switch", { fill: C.text, "font-size": 13 });
+      tfit(PAD + 72, busY + 24, "JavaScript on the main thread", INNER - 88, { fill: C.muted });
+      if (M.sw) {
+        tfit(PAD + 16, busY + 44, num(M.sw.frames) + " frames  ·  " + bytes(M.sw.bytes) + "  ·  " + macs + " MACs learned", INNER - 32, { fill: C.text2, class: "mono", "font-size": 11 });
+        tfit(PAD + 16, busY + 60, num(M.sw.flooded) + " flooded  ·  " + num(M.sw.dropped) + " dropped", INNER - 32, { fill: C.text2, class: "mono", "font-size": 11 });
+      } else {
+        tfit(PAD + 16, busY + 44, "learns which node each MAC address is behind", INNER - 32, { fill: C.muted });
+      }
+    } else {
+      t(PAD + 72, busY + 20, "Switch", { fill: C.text, "font-size": 13 });
+      t(PAD + 72 + 56, busY + 20, "JavaScript on the main thread: learns which node each MAC address is behind", { fill: C.muted });
+      if (M.sw) {
+        t(PAD + 72, busY + 38, num(M.sw.frames) + " frames  ·  " + bytes(M.sw.bytes) + "  ·  " + macs + " MAC addresses learned  ·  " + num(M.sw.flooded) + " flooded  ·  " + num(M.sw.dropped) + " dropped", { fill: C.text2, class: "mono", "font-size": 11 });
+      }
+    }
+
+    // The tab's frame, now that its height is known.
+    const lastBottom = NARROW ? busY + BUS_H : Math.max(busY + BUS_H, ...cards.map((c) => c.y + c.h));
+    const tabBottom = lastBottom + 24;
+    el("rect", { x: 1, y: tabY, width: W - 2, height: tabBottom - tabY, rx: 14, fill: C.bg, stroke: C.strong }, tabFrame);
+    el("line", { x1: 1, y1: tabY + tabHead, x2: W - 1, y2: tabY + tabHead, stroke: C.line }, tabFrame);
+    svg.insertBefore(tabFrame, svg.querySelector("defs").nextSibling);
+
+    // The request that fetched this page, in the accent, on top.
+    const c0 = cards[0];
+    const sc = M.served ? cards.find((c) => c.node.name === M.served.name) : null;
+    const ax = NARROW ? c0.x + 56 : PAD + Math.min(cw, mw) - 56;
+    const accent = { stroke: C.accent, "stroke-width": 1.5 };
+    const last = M.cross ? 5 : 4;
+    const curl = "exec curl -i " + (M.fetch ? M.fetch.url : "<url>");
+    deferred.unshift(() => {
+      line(ax, mainBottom, ax, gridTop - 2, { ...accent, "marker-end": "url(#arrow-accent)" });
+      line(ax - 20, gridTop, ax - 20, mainBottom + 2, { ...accent, "stroke-dasharray": "4 4", "marker-end": "url(#arrow-accent)" });
+      marker(ax + 18, mainBottom + 24, 1);
+      tfit(ax + 34, mainBottom + 28, curl, W - ax - 42, { fill: C.accent, class: "mono" });
+      if (NARROW) {
+        marker(ax + 18, mainBottom + 48, last);
+        tfit(ax + 34, mainBottom + 52, "response, as srcdoc", W - ax - 42, { fill: C.accent });
+      } else {
+        marker(ax - 38, mainBottom + 48, last);
+        t(ax - 54, mainBottom + 52, "response, as srcdoc", { "text-anchor": "end", fill: C.accent });
+      }
+      if (sc && M.cross) {
+        if (NARROW) {
+          line(railX, c0.stubY, c0.x, c0.stubY, accent);
+          line(railX, sc.stubY, sc.x, sc.stubY, accent);
+          line(railX, c0.stubY, railX, busY, accent);
+          marker(railX, busY - 14, 3);
+        } else {
+          const c0Above = c0.row === 0, scAbove = sc.row === 0;
+          line(c0.tapX, c0Above ? c0.y + c0.h : busY + BUS_H, c0.tapX, c0Above ? busY : c0.y, accent);
+          const edge = scAbove ? busY : busY + BUS_H;
+          const startEdge = c0Above ? busY : busY + BUS_H;
+          line(c0.tapX, startEdge, c0.tapX, edge, accent);
+          line(c0.tapX, edge, sc.tapX, edge, accent);
+          line(sc.tapX, scAbove ? busY : busY + BUS_H, sc.tapX, scAbove ? sc.y + sc.h : sc.y, accent);
+          marker((c0.tapX + sc.tapX) / 2, edge, 3);
+        }
+      }
+    });
+    for (const f of deferred) f();
+
+    svg.setAttribute("viewBox", "0 0 " + W + " " + (tabBottom + 2));
+    drawSteps(M);
+  }
+
+  // ---- the steps, in words, with the live values ------------------------------
+  function drawSteps(M) {
+    const first = M.first.name;
+    const served = M.served ? M.served.name : ME.node;
+    const url = M.fetch ? M.fetch.url : "http://localhost:30080/";
+    let host = "";
+    try { host = new URL(url).hostname; } catch (e) { host = ""; }
+    const reach =
+      host === ME.podIp
+        ? "curl connected straight to the Pod's IP, " + esc(ME.podIp) + ", with no Service in between."
+        : M.web && host === M.web.clusterIP
+          ? "kube-proxy's rules for the <code>web</code> Service rewrote the destination to one of its Pods: <b>" + esc(ME.pod) + "</b> at " + esc(ME.podIp) + "."
+          : "curl connected to port 30080 on " + esc(first) + ", the <code>web</code> Service's NodePort" + (M.web ? " (cluster IP " + esc(M.web.clusterIP) + ")" : "") +
+            ". kube-proxy's iptables rules rewrote the destination to one of the Service's Pods: <b>" + esc(ME.pod) + "</b> at " + esc(ME.podIp) + ".";
+    const steps = [
+      "<b>The page runs curl inside " + esc(first) + ".</b> Pressing Fetch called unkernel's <code>exec()</code>, which asked kwtty, a small server in the VM, over vsock to run <code>curl -i " + esc(url) +
+        "</code>. The page's own JavaScript can't reach Pod or Service addresses: they only exist on the network between the VMs.",
+      "<b>Kubernetes picks a Pod.</b> " + reach,
+    ];
+    if (M.cross) {
+      steps.push(
+        "<b>The packet crosses the switch.</b> That Pod is on " + esc(served) + ", so flannel wrapped the packet in VXLAN, addressed to " + esc(M.served.ip) +
+          ", and the kernel sent it out of tap0. tapbridge copied the Ethernet frame over vsock to this page, where the switch looked up the destination MAC address and wrote the frame to " + esc(served) + "'s vsock stream.",
+      );
+    }
+    steps.push(
+      "<b>nginx answers.</b> " + (M.cross ? esc(served) + "'s tapbridge put the frame on its tap0, the kernel unwrapped it, and " : "On the same node, ") +
+        "nginx in " + esc(ME.pod) + " sent this page. Its Pod and node names were filled in from the Kubernetes downward API when the container started.",
+      "<b>The response comes back to this frame.</b> The reply took the same way back to curl, <code>exec()</code> returned curl's output to the page" +
+        (M.fetch ? " (" + num(M.fetch.ms) + " ms, " + bytes(M.fetch.bytes) + ")" : "") + ", and the page set it as this frame's <code>srcdoc</code>: a sandboxed iframe with no access to the page around it.",
+    );
+    document.getElementById("steps").innerHTML = steps.map((s) => "<li><span>" + s + "</span></li>").join("");
+  }
+
+  // Arrowheads.
+  const defs = el("defs", {});
+  for (const [id, fill] of [["arrow", C.muted], ["arrow-accent", C.accent]]) {
+    const m = el("marker", { id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse" }, defs);
+    el("path", { d: "M0,0 L10,5 L0,10 z", fill }, m);
+  }
+
+  // Live state from browser-k8s, if this page is in its preview.
+  let state = null;
+  window.addEventListener("message", (e) => {
+    if (!e.data || e.data.type !== "browser-k8s/state") return;
+    state = e.data;
+    document.getElementById("offline").hidden = true;
+    draw(state);
+  });
+  draw(null);
+  // Redraw when the frame's width changes: the narrow layout follows it.
+  let drawnWidth = svg.parentNode.clientWidth, pending = 0;
+  new ResizeObserver(() => {
+    const w = svg.parentNode.clientWidth;
+    if (w === drawnWidth || pending) return;
+    pending = requestAnimationFrame(() => { pending = 0; drawnWidth = svg.parentNode.clientWidth; draw(state); });
+  }).observe(svg.parentNode);
+  if (window.parent !== window) window.parent.postMessage({ type: "browser-k8s/hello" }, "*");
+  setTimeout(() => { if (!state) document.getElementById("offline").hidden = false; }, 1500);
+})();
+</script>
+</body>
+</html>

@@ -1,3 +1,8 @@
+> **Historical.** This is the original design, from before the project ran a
+> real node: v86 (x86 emulation) and a stripped control plane. browser-k8s now
+> runs k3s on unkernel (Linux compiled to WebAssembly); see
+> [docs/how-it-works.md](docs/how-it-works.md).
+
 # Plan: K8s Control Plane in the Browser via v86 + Stripped k3s
 
 ## Goal

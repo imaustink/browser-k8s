@@ -1,98 +1,77 @@
 # browser-k8s — Copilot instructions
 
-A full Kubernetes cluster (control plane **and** a real container-running node)
-that boots unattended inside a single browser tab. There is **no backend**: an
-x86 PC is emulated in WebAssembly ([v86](https://github.com/copy/v86)), an Alpine
-Linux i686 guest runs inside it, and real `kube-apiserver` / `kubelet` /
-`containerd` / `runc` run inside that guest — all compiled for 32-bit x86.
+A full Kubernetes cluster (control plane **and** real container-running nodes)
+that boots unattended inside a single browser tab. There is **no backend**: a
+real Linux kernel compiled to WebAssembly
+([unkernel](https://github.com/pithings/unkernel)) runs a Debian aarch64
+userland and [k3s](https://k3s.io/), all from static files. A launcher picks
+the nodes; each node is its own unkernel instance, and the page switches
+Ethernet frames between them.
 
-Read [docs/how-it-works.md](../docs/how-it-works.md) first; it explains the whole
-architecture and the bugs we already solved.
+Read [docs/how-it-works.md](../docs/how-it-works.md) first.
 
 ## Architecture (where things live)
 
 - **Host app (runs in the browser):** TypeScript + Vite + xterm.js.
-  - [src/emulator.ts](../src/emulator.ts) — boots the v86 machine.
-  - [src/config.ts](../src/config.ts) — emulator config (RAM, boot mode, kernel cmdline).
-  - [server/server.mjs](../server/server.mjs) — static server that sets COOP/COEP headers.
-  - [scripts/setup-assets.mjs](../scripts/setup-assets.mjs) — stages v86 runtime + BIOS into `public/`.
-- **Guest boot script:** [build/guest-init.sh](../build/guest-init.sh) — the single
-  most important file. Brings up kine → apiserver → controller-manager →
-  scheduler → node, in order. **It is SHARED by the amd64 Docker test path and
-  the v86 path — every line must be safe in both** (guard host-specific bits with
-  `|| true`).
-- **v86 image pipeline:** [build/v86-image/](../build/v86-image/) — `Dockerfile`
-  (Alpine i386 rootfs), `build-v86-image.sh` (builds + exports the 9p rootfs to
-  `public/images/v86-k8s/`), `build-images.sh` (offline pause + busybox image
-  tarballs), `k8s.initd` (OpenRC service that runs guest-init.sh).
-- **386 binaries:** staged in `build/v86-image/bin/` (gitignored).
+  - [src/k8s.ts](../src/k8s.ts) — boots one guest per node (unkernel SDK), runs `k8s-boot` with each node's role, shares the kubeconfig with workers, shells, preview requests.
+  - [src/net/switch.ts](../src/net/switch.ts) — the Ethernet switch between nodes (type-strippable TS: Node's tests import it directly).
+  - [src/support.ts](../src/support.ts) — browser check (JSPI, cross-origin isolation) and the unsupported message (Safari 26 and older get their own).
+  - [src/config.ts](../src/config.ts) — asset URLs, presets, the launcher's choices and checks, `?nodes=cp:2:2048,w:2:1024`.
+  - [src/main.ts](../src/main.ts) — launcher, a terminal tab per node, status bar, Pod preview panel.
+  - [server/server.mjs](../server/server.mjs) — static server with COOP/COEP headers and Range requests.
+  - [scripts/setup-assets.mjs](../scripts/setup-assets.mjs) — downloads and checks the Debian image.
+- **Guest scripts:** [build/guest/](../build/guest/) — `k8s-boot` (starts k3s; the
+  most important file), `k8s-ready`, `web-demo`, `web-demo.yaml`, `profile.sh`.
+  POSIX `sh`. They ship on the k8s disk, not in the page.
+- **k8s disk:** [build/build-k8s-disk.sh](../build/build-k8s-disk.sh) — k3s +
+  offline images (crane) + guest scripts + `tapbridge` ([build/tapbridge/](../build/tapbridge/), Go)
+  into `public/images/k8s.ext4` (mke2fs).
 
 ## Commands
 
 - `npm run dev` — setup assets + Vite dev server (COOP/COEP configured).
 - `npm run build` — `tsc --noEmit` typecheck + Vite build.
-- `npm run typecheck` — TypeScript check only. **Run this after editing any `src/` file.**
-- Rebuild the guest image after editing `guest-init.sh`, the `Dockerfile`, CNI/
-  containerd config, or the 386 binaries:
-  `cd build/v86-image && ./build-v86-image.sh`
-  (output is ~300 MB into `public/images/v86-k8s/`, which is gitignored).
-- There is **no unit/e2e test suite** in this repo. Validation is done by booting
-  the image in the browser and running `kubectl` commands (see below).
-
-## How to validate a guest change
-
-The control plane on emulated 386 takes ~1–2 min to become ready; full boot to
-`browser-node Ready` is ~75–90 s after that. To test:
-
-1. Rebuild the image (above).
-2. Reload the browser tab (`http://localhost:5173/`) for a clean boot, or use the
-   "Reset" button.
-3. In the VM's serial terminal: `kubectl get nodes`, then
-   `kubectl run test --image=docker.io/i386/busybox --image-pull-policy=Never --command -- sh -c 'uname -a; sleep 3600'`.
-4. `kubectl logs` / `kubectl exec` work on the real node (the apiserver dials the
-   kubelet at its InternalIP — see the gotcha below). `crictl logs <id>` inside
-   the VM is still useful for low-level debugging, after
-   `export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock`.
+- `npm run typecheck` — **run this after editing any `src/` file.**
+- `npm run build:disk` — rebuild the k8s disk after editing anything in `build/`.
+- `npm run test:boot` — boots one node in Node (offline) and checks the
+  cluster. **Run this after any guest-side change.**
+- `npm run test:cluster -- cp:2:2048,w:2:1024` — several nodes in Node over the
+  switch. **Run this after any change to the network or to node roles.**
+- `npm run test:browser -- <url>` — Chrome, Firefox and WebKit against a running
+  build: boot, kubectl, preview, and the unsupported message without JSPI.
 
 ## Hard-won gotchas — DON'T regress these
 
-- **32-bit only.** v86 is 386. All Go binaries are built `GOOS=linux GOARCH=386`
-  inside a `golang:1.22` container (matches k8s v1.29's toolchain). `kine` is the
-  exception: it **must** be built with `CGO_ENABLED=1` on musl, or SQLite is
-  disabled at runtime.
-- **Loopback is down** in v86's Alpine and the control plane talks over
-  `127.0.0.1`. guest-init.sh brings `lo` up and sets the hostname; keep that.
-- **9p root can't do overlayfs** → containerd uses the **`native`** snapshotter
-  (set in the Dockerfile via `sed` on the generated config).
-- **`ctr` is in the `containerd-ctr` apk package**, not `containerd`. Without it,
-  offline image import silently fails and containerd tries (and fails) to pull
-  from a registry.
-- **No 386 `pause` image upstream** → we build our own ([build/pause/pause.go](../build/pause/pause.go)).
-- **kubelet rejects a loopback `--node-ip`** → `eth0` gets a static `10.0.2.15`.
-- **`nodelifecycle` controller is required** to clear kubelet's not-ready taint
-  (it's in the controller-manager `--controllers` list).
-- **The `virt` kernel has no `CONFIG_CFS_BANDWIDTH`**, so cgroup v2 has no
-  `cpu.max`. kubelet runs with **`--cpu-cfs-quota=false`** or every workload
-  container dies with `cpu.max: no such file or directory` (exit 128). Do not
-  remove this flag.
-- **`kubectl logs`/`exec` need the apiserver to reach the kubelet by IP.** There's
-  no DNS in the VM, so the apiserver runs with
-  **`--kubelet-preferred-address-types=InternalIP,Hostname`**; without it, logs/exec
-  fail with `lookup browser-node ... connection refused`. Keep `eth0`'s static IP
-  and this flag together.
-- Workload images are baked in as tarballs and imported at boot; Pods use
-  `imagePullPolicy: Never` (no registry is reachable from the tab). Available
-  images: `docker.io/i386/busybox:latest`, `docker.io/browser-k8s/nginx:386`,
-  and `docker.io/browser-k8s/pause:386` (the sandbox). To add another, drop a
-  build into [build/v86-image/build-images.sh](../build/v86-image/build-images.sh),
-  `COPY` its tar in the Dockerfile, add a `ctr ... images tag` line in
-  guest-init.sh, then rebuild both images.
+- **Load the kernel with `{ smp: true }`.** k3s needs the cpuset cgroup
+  controller, which only the SMP kernel has; without the option `cpus: 2`
+  silently runs on one CPU and k3s refuses to start.
+- **Worker kernels take specs, not objects.** With `worker: true` (implied by
+  `cpus > 1` on the web), disks and the network must be plain specs
+  (`{ kind: "http", url, ... }`); asset URLs must be absolute.
+- **k3s needs a default route.** The guest has no NIC; `k8s-boot` adds a dummy
+  interface with one. Without it k3s waits 60 s and exits.
+- **No `:latest` images.** The default pull policy for `:latest` is `Always`,
+  which fails offline. Bake images in with a specific tag.
+- **Disk URLs are content-versioned and opened with `ignoreValidator`.** The
+  guest reads them in ranges; a stale cached copy mixed with a new one corrupts
+  the disk, and GitHub Pages' edge nodes disagree on ETags.
+- **Nodes reach each other only through the page.** No unkernel network
+  device is used: tapbridge carries `tap0`'s frames over vsock (which works in
+  worker mode, unlike custom network backends). Pass `--node-ip` and
+  `--flannel-iface tap0`, or k3s picks the wrong interface.
+- **etcd joins one member at a time.** A joining control-plane node waits for
+  the previous one's API server (`K8S_AFTER`); don't start them all at once.
+  Use etcd (`K8S_ETCD=1`) only with more than one control-plane node.
+- **Workers have no admin kubeconfig.** The page copies it from the first
+  control-plane node; `k8s-boot` on a worker waits for it.
+- **k3s's data dir is a tmpfs** (containerd's overlayfs snapshotter can't stack
+  on the root's overlay, and the cluster is meant to vanish on reload).
+- **Browser support is feature-detected** (unkernel's `checkSupport()`), not
+  by user agent; the user agent only picks the message's wording.
 
 ## Conventions
 
-- Prefer TypeScript for host code. Keep `guest-init.sh` POSIX `sh` (busybox), not bash.
-- Make only the change requested; don't refactor or "improve" unrelated code, and
-  don't add comments/docs to code you didn't change.
-- Keep `guest-init.sh` safe for both the Docker and v86 paths.
-- `public/images/v86-k8s/`, `build/v86-image/bin/`, `build/v86-image/images/`, and
-  the copied `guest-init.sh` are gitignored — don't commit them.
+- Prefer TypeScript for host code; keep guest scripts POSIX `sh`.
+- Make only the change requested; don't refactor or "improve" unrelated code.
+- `public/images/*.erofs`, `public/images/*.ext4` and `build/.cache/` are
+  build artifacts — don't commit them.

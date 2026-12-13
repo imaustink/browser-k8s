@@ -16,34 +16,80 @@
     </script>
     <!--
       Re-serves responses with COOP/COEP headers so the page is cross-origin
-      isolated (and SharedArrayBuffer is available) even on static hosts like
-      GitHub Pages that can't send those headers. Must run before libv86.js.
+      isolated (and SharedArrayBuffer is available for the guest's CPUs) even
+      on static hosts like GitHub Pages that can't send those headers.
       No-op where the server already sends the headers (dev / server.mjs).
     -->
     <script src="/coi-serviceworker.js"></script>
-    <!--
-      libv86.js is copied into public/v86/ by scripts/setup-assets.mjs.
-      It is a classic script that defines the global `V86` constructor.
-    -->
-    <script src="/v86/libv86.js"></script>
   </head>
   <body>
     <div id="app">
       <header id="topbar">
         <span class="brand">browser-k8s</span>
+        <a id="new-cluster" class="topbar-link" href="./" hidden>New cluster</a>
         <span id="status" class="status">initializing…</span>
         <a class="repo-link" href="https://github.com/imaustink/browser-k8s" target="_blank" rel="noopener">GitHub</a>
       </header>
-      <div id="terminal"></div>
-      <div id="httppanel">
-        <form id="http-form">
-          <input id="http-url" type="text" spellcheck="false" value="http://10.244.0.2/"
-            placeholder="http://&lt;pod-ip&gt;/path" />
-          <button id="http-go" type="submit">Fetch</button>
-          <button id="http-cancel" type="button" disabled>Cancel</button>
-        </form>
-        <div id="http-status">Run a pod, then fetch its IP &mdash; e.g. http://10.244.0.2/</div>
-        <iframe id="http-frame" sandbox="allow-scripts allow-forms allow-popups" title="Pod response"></iframe>
+      <div id="unsupported" class="unsupported" role="alert" hidden>
+        <strong class="title"></strong>
+        <p class="detail"></p>
+        <p class="problems"></p>
+      </div>
+
+      <main id="launcher" hidden>
+        <div class="launcher-inner">
+          <h1>Launch a Kubernetes cluster in this tab</h1>
+          <p class="lead">
+            Each node is its own Linux VM, compiled to WebAssembly and running k3s, with its own CPUs and memory.
+            The nodes share a network inside the page. Nothing runs on a server, and the cluster is gone when you
+            close the tab.
+          </p>
+
+          <section class="launcher-section">
+            <h2>Start from</h2>
+            <div id="presets" class="presets"></div>
+          </section>
+
+          <section class="launcher-section">
+            <h2>Nodes</h2>
+            <table id="node-table" class="node-table">
+              <thead>
+                <tr><th>Node</th><th>Role</th><th>CPUs</th><th>Memory</th><th></th></tr>
+              </thead>
+              <tbody id="node-list"></tbody>
+            </table>
+            <div class="node-actions">
+              <button id="add-server" type="button">+ Control-plane node</button>
+              <button id="add-agent" type="button">+ Worker node</button>
+            </div>
+          </section>
+
+          <section class="launcher-section">
+            <div id="cluster-summary" class="summary"></div>
+            <ul id="cluster-notes" class="notes"></ul>
+            <div class="launch-row">
+              <button id="launch" class="primary" type="button">Launch cluster</button>
+              <a id="share-link" class="share-link" href="./">Link to this configuration</a>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <div id="workspace" hidden>
+        <nav id="nodetabs" class="nodetabs" aria-label="Nodes"></nav>
+        <div id="terminal"></div>
+        <div id="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize the terminal and the preview" aria-valuemin="15" aria-valuemax="85" tabindex="0" title="Drag to resize; double-click to reset"></div>
+        <div id="httppanel">
+          <form id="http-form">
+            <input id="http-url" type="text" spellcheck="false" value="http://localhost:30080/"
+              placeholder="http://&lt;pod-ip&gt;/path" />
+            <button id="http-go" type="submit">Fetch</button>
+            <button id="http-cancel" type="button" disabled>Cancel</button>
+          <button id="http-expand" type="button" aria-pressed="false" title="Give the preview the whole window">Expand</button>
+          </form>
+          <div id="http-status">Fetches from inside the first control-plane node: a Pod IP, a Service IP, or a NodePort on localhost (the demo: http://localhost:30080/)</div>
+          <iframe id="http-frame" sandbox="allow-scripts allow-forms allow-popups" title="Pod response"></iframe>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

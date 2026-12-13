@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: a Kubernetes exercise</title>
+  <script src="../embed.js" defer></script>
+  <style>
+    body { max-width: 860px; margin: 40px auto; padding: 0 24px; font: 16px/1.6 system-ui, sans-serif; color: #1f2328; }
+    code { font-size: 14px; }
+    #progress { color: #57606a; }
+  </style>
+</head>
+<body>
+  <h1>Scale and expose a Deployment</h1>
+  <p>A Deployment called <code>web</code> runs one nginx Pod. Scale it to three replicas, then expose it with a
+     NodePort Service. Use the terminal below, and press <b>Check my work</b> when you're done.</p>
+
+  <k8s-exercise src="scale-web.yaml" height="520"></k8s-exercise>
+  <p id="progress">The lab is starting.</p>
+
+  <script>
+    const lab = document.querySelector("k8s-exercise");
+    const progress = document.getElementById("progress");
+    lab.addEventListener("k8s-exercise-status", (e) => { progress.textContent = `Lab: ${e.detail.label}`; });
+    lab.addEventListener("k8s-exercise-validated", (e) => {
+      progress.textContent = e.detail.passed ? "Done: every check passed." : `${e.detail.total - e.detail.failed} of ${e.detail.total} checks passed.`;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "name": "browser-k8s-unkernel-spike",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "unkernel": "0.3.0-261208-e33fa0c",
+    "@mercuryworkshop/wisp-js": "^0.5.4",
+    "playwright-core": "^1.65.2"
+  }
+}

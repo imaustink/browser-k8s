@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kubernetes exercise</title>
+    <link rel="icon" href="/favicon.svg" />
+    <!--
+      Cross-origin isolation, which the guest's CPUs need (SharedArrayBuffer).
+      On a static host this service worker re-serves the page with the
+      headers: COOP/COEP when the lab is its own window, and
+      Document-Isolation-Policy, which isolates it inside an iframe on any
+      site (Chrome and Edge).
+    -->
+    <script src="/coi-serviceworker.js"></script>
+  </head>
+  <body>
+    <div id="lab">
+      <header class="lab-bar">
+        <span id="lab-title" class="lab-title">Kubernetes exercise</span>
+        <span id="readiness" class="readiness" data-state="working" role="status" aria-live="polite">
+          <span class="dot"></span><span class="label">Loading</span><span class="time"></span>
+        </span>
+        <button id="validate" type="button" class="primary" disabled>Check my work</button>
+      </header>
+
+      <nav id="nodetabs" class="nodetabs" aria-label="Nodes" hidden></nav>
+      <div id="stage">
+        <div id="terminal"></div>
+
+        <!-- Setup progress, over the terminal until the lab is ready. -->
+        <div id="setup" class="overlay">
+          <div class="setup-card">
+            <h1 id="setup-title">Setting up your cluster</h1>
+            <p id="setup-note" class="muted">This runs entirely in your browser and takes about a minute.</p>
+            <ol id="steps" class="steps"></ol>
+            <pre id="setup-error" class="error" hidden></pre>
+          </div>
+        </div>
+
+        <!-- Shown when this browser can't run the cluster here. -->
+        <div id="fallback" class="overlay" hidden>
+          <div class="setup-card">
+            <h1 id="fallback-title">Open the lab in its own window</h1>
+            <p id="fallback-text" class="muted"></p>
+            <button id="open-window" type="button" class="primary" hidden>Open lab in a new window</button>
+          </div>
+        </div>
+
+        <!-- Validation results, over the bottom of the terminal. -->
+        <section id="results" class="results" hidden aria-live="polite">
+          <header>
+            <span id="results-summary"></span>
+            <button id="results-close" type="button" class="quiet" aria-label="Close the results">Close</button>
+          </header>
+          <ul id="results-list"></ul>
+        </section>
+      </div>
+    </div>
+    <script type="module" src="/src/exercise/main.ts"></script>
+  </body>
+</html>

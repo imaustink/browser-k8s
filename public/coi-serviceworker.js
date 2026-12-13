@@ -7,6 +7,10 @@
 // headers injected, then reloads the page once so the isolated context takes
 // effect. On a host that already sends the headers (our Vite dev server and
 // server/server.mjs) the page is already isolated and this is a no-op.
+//
+// browser-k8s change: it also adds Document-Isolation-Policy, which isolates
+// a page inside an iframe on a site that isn't isolated itself (Chrome and
+// Edge), so the exercise lab (exercise.html, embed.js) runs on any site.
 let coepCredentialless = false;
 if (typeof window === "undefined") {
     self.addEventListener("install", () => self.skipWaiting());
@@ -53,6 +57,7 @@ if (typeof window === "undefined") {
                         newHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
                     }
                     newHeaders.set("Cross-Origin-Opener-Policy", "same-origin");
+                    newHeaders.set("Document-Isolation-Policy", "isolate-and-require-corp");
 
                     return new Response(response.body, {
                         status: response.status,

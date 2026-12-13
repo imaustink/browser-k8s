@@ -1,15 +1,10 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_IMAGE_TYPE?: "iso" | "hda" | "bzimage" | "filesystem";
-  readonly VITE_IMAGE_URL?: string;
-  readonly VITE_IMAGE_ASYNC?: string;
-  readonly VITE_IMAGE_SIZE?: string;
-  readonly VITE_INITIAL_STATE?: string;
-  readonly VITE_FS_BASE_URL?: string;
-  readonly VITE_FS_JSON_URL?: string;
-  readonly VITE_CMDLINE?: string;
+  /** Default guest memory in MiB (1024–4096); `?mem=` overrides it. */
   readonly VITE_MEMORY_MB?: string;
+  /** Cache-busting token for the guest images (set by CI). */
+  readonly VITE_ASSET_VERSION?: string;
 }
 
 interface ImportMeta {

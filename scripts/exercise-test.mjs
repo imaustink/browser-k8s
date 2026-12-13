@@ -1,0 +1,169 @@
+// End-to-end test of the exercise component (embed.js + exercise.html), the
+// way a training site uses it: the lab is served without isolation headers
+// (like GitHub Pages) and embedded by a page on another site.
+//
+//   npm run build && npm run test:exercise -- [engines]
+//
+// chromium: the lab runs inline (Document-Isolation-Policy via the service
+//   worker); Validate fails, the test solves the exercise in the terminal,
+//   and Validate passes. CHROME=/path/to/chrome to use a real Chrome.
+// firefox: the lab offers its own window; the test opens it and waits for ready.
+// isolated: the host sends COOP/COEP and the lab real headers, so the lab runs
+//   inline in Firefox and WebKit too.
+//
+// It starts its own servers on ports 8150-8153.
+
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { chromium, firefox, webkit } from "playwright-core";
+
+const engines = (process.argv[2] ?? "chromium,firefox,isolated").split(",");
+const T0 = Date.now();
+const log = (...a) => console.log(`[${String(Math.round((Date.now() - T0) / 1000)).padStart(4)}s]`, ...a);
+
+const EXERCISE = `
+title: Scale and expose a Deployment
+setup:
+  manifests:
+    - url: web.yaml
+  ready:
+    - rollout: deployment/web
+checks:
+  - name: The web Deployment runs 3 replicas
+    field: deployment/web
+    jsonpath: "{.status.readyReplicas}"
+    equals: 3
+    hint: kubectl scale deployment web --replicas 3
+  - name: A NodePort Service called web exists
+    field: service/web
+    jsonpath: "{.spec.type}"
+    equals: NodePort
+  - name: The Service answers on its NodePort
+    run: curl -s localhost:$(kubectl get svc web -o jsonpath='{.spec.ports[0].nodePort}')
+    expect:
+      contains: Welcome to nginx
+`;
+const WEB = `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers: [{ name: nginx, image: "nginx:alpine" }]
+`;
+
+/** A training site: one page with the exercise inline, and web.yaml next to it. */
+function host(port, labOrigin, isolated) {
+  const page = `<!doctype html><meta charset="utf-8"><title>Lesson</title>
+<script src="${labOrigin}/embed.js"></script>
+<h1>Lesson</h1>
+<k8s-exercise height="520"><script type="text/yaml">${EXERCISE}</script></k8s-exercise>
+<script>window.events = []; for (const t of ["k8s-exercise-status", "k8s-exercise-validated"]) document.querySelector("k8s-exercise").addEventListener(t, (e) => events.push([t, e.detail]));</script>`;
+  const server = createServer((req, res) => {
+    if (isolated) {
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    }
+    if (req.url === "/web.yaml") res.end(WEB);
+    else res.setHeader("Content-Type", "text/html").end(page);
+  });
+  return new Promise((r) => server.listen(port, "127.0.0.1", () => r(server)));
+}
+
+function lab(port, headers) {
+  const child = spawn(process.execPath, ["server/server.mjs"], { env: { ...process.env, PORT: String(port), HEADERS: headers }, stdio: "ignore" });
+  return new Promise((r) => setTimeout(() => r(child), 500));
+}
+
+const state = (page) => page.locator("k8s-exercise").evaluate((el) => el.state);
+
+async function waitFor(page, states, seconds) {
+  for (let i = 0; i < seconds; i++) {
+    const s = await state(page);
+    if (states.includes(s)) return s;
+    await page.waitForTimeout(1000);
+  }
+  throw new Error(`still ${await state(page)} after ${seconds} s`);
+}
+
+const validate = (page) => page.locator("k8s-exercise").evaluate((el) => el.validate());
+
+async function inline(name, launcher, hostUrl, { solve }) {
+  const browser = await launcher.launch(name === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+  try {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await page.goto(hostUrl);
+    const s = await waitFor(page, ["ready", "failed", "unsupported"], 300);
+    if (s !== "ready") throw new Error(`the lab is ${s}: ${JSON.stringify((await page.evaluate(() => events)).at(-1))}`);
+    log(`${name}: the lab is ready inline`);
+    const before = await validate(page);
+    if (before.passed || before.failed !== 3) throw new Error(`before solving, expected 3 failed checks: ${JSON.stringify(before)}`);
+    log(`${name}: Validate fails before solving (${before.failed} of ${before.total} failed)`);
+    if (!solve) return;
+    const frame = page.frames().find((f) => f !== page.mainFrame());
+    await frame.click("#results-close");
+    await frame.click("#terminal");
+    await page.keyboard.type("kubectl scale deployment web --replicas 3 && kubectl expose deployment web --port 80 --type NodePort && kubectl rollout status deployment web\n", { delay: 5 });
+    let after;
+    for (let i = 0; i < 12; i++) {
+      await page.waitForTimeout(5000);
+      after = await validate(page);
+      if (after.passed) break;
+    }
+    if (!after.passed) throw new Error(`after solving, Validate still fails: ${JSON.stringify(after.results)}`);
+    log(`${name}: Validate passes after solving it in the terminal`);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function fallback(hostUrl) {
+  const browser = await firefox.launch();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    const page = await ctx.newPage();
+    await page.goto(hostUrl);
+    const s = await waitFor(page, ["ready", "failed", "unsupported"], 60);
+    if (s !== "unsupported") throw new Error(`expected the lab to be unsupported inline, got ${s}`);
+    log("firefox: inline, the lab offers its own window");
+    const frame = page.frames().find((f) => f.url().includes("exercise.html"));
+    const [popup] = await Promise.all([ctx.waitForEvent("page"), frame.click("#open-window")]);
+    for (let i = 0; i < 300; i++) {
+      const ps = await popup.evaluate(() => document.getElementById("readiness")?.dataset.state).catch(() => null);
+      if (ps === "ready") return log("firefox: the lab's own window is ready");
+      if (ps === "failed") throw new Error("the lab's window failed");
+      await popup.waitForTimeout(1000);
+    }
+    throw new Error("the lab's window never got ready");
+  } finally {
+    await browser.close();
+  }
+}
+
+const servers = [await host(8150, "http://localhost:8151", false), await host(8152, "http://localhost:8153", true)];
+const labs = [await lab(8151, "none"), await lab(8153, "")];
+let failed = 0;
+const run = async (label, fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    failed++;
+    log(`${label} FAILED: ${e.message}`);
+  }
+};
+try {
+  if (engines.includes("chromium")) await run("chromium", () => inline("chromium", chromium, "http://127.0.0.1:8150/", { solve: true }));
+  if (engines.includes("firefox")) await run("firefox", () => fallback("http://127.0.0.1:8150/"));
+  if (engines.includes("isolated")) {
+    await run("isolated firefox", () => inline("isolated firefox", firefox, "http://127.0.0.1:8152/", { solve: false }));
+    await run("isolated webkit", () => inline("isolated webkit", webkit, "http://127.0.0.1:8152/", { solve: false }));
+  }
+} finally {
+  for (const s of servers) s.close();
+  for (const l of labs) l.kill();
+}
+log(failed ? `${failed} failed` : "all passed");
+process.exit(failed ? 1 : 0);

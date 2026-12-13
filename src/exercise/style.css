@@ -1,0 +1,444 @@
+/* The exercise lab: a bar, the terminals, and overlays for setup, the
+   new-window fallback and the results. Builds on ../style.css (node tabs,
+   terminal panes). */
+
+:root {
+  --deep: #07090d;
+  --card: #11141c;
+  --raised: #1a1e28;
+  --line: rgba(238, 240, 245, 0.08);
+  --line-strong: rgba(238, 240, 245, 0.16);
+  --text-1: #eef0f5;
+  --text-2: #a3a9b8;
+  --muted: #7a8296;
+  --pass: #4cc38a;
+  --fail: #e5484d;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: #000;
+}
+
+#lab {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  font: 13px/20px var(--sans);
+  color: var(--text-1);
+}
+
+.lab-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 48px;
+  padding: 0 12px 0 16px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.lab-title {
+  font-size: 14px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The ready indicator: a dot that says what state the lab is in, what it's
+   doing, and for how long. */
+.readiness {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--text-2);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.readiness .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40ch;
+}
+
+.readiness .time {
+  font: 12px ui-monospace, Menlo, Consolas, monospace;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.readiness .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+/* Only while setup is actually in progress. */
+.readiness[data-state="working"] .dot {
+  animation: working 1.2s ease-in-out infinite;
+}
+
+.readiness[data-state="ready"] .dot {
+  background: var(--pass);
+}
+
+.readiness[data-state="ready"] .label {
+  color: var(--text-1);
+}
+
+.readiness[data-state="failed"] .dot {
+  background: var(--fail);
+}
+
+.readiness[data-state="unsupported"] .dot {
+  background: var(--muted);
+}
+
+@keyframes working {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+button.primary {
+  height: 32px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--text-1);
+  color: #0b0e14;
+  font: 500 13px var(--sans);
+  cursor: pointer;
+  transition: opacity 120ms;
+  flex: none;
+}
+
+button.primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+button.primary:focus-visible,
+button.quiet:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button.quiet {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: 12px var(--sans);
+  cursor: pointer;
+}
+
+#lab .nodetabs {
+  flex: none;
+}
+
+#stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+#lab #terminal {
+  flex: 1;
+}
+
+/* Setup and fallback cards, over the terminal. */
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.88);
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.overlay[hidden] {
+  display: none;
+}
+
+.overlay.done {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.setup-card {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 24px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.setup-card h1 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.muted {
+  margin: 0 0 16px;
+  color: var(--text-2);
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.steps li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 12px;
+  align-items: start;
+  color: var(--muted);
+}
+
+.steps .text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.steps .detail {
+  font: 12px ui-monospace, Menlo, Consolas, monospace;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps .detail:empty {
+  display: none;
+}
+
+.steps .mark {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  box-sizing: border-box;
+}
+
+.steps li[data-state="active"] {
+  color: var(--text-1);
+}
+
+.steps li[data-state="active"] .mark {
+  border-color: var(--accent);
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+
+.steps li[data-state="done"] {
+  color: var(--text-2);
+}
+
+.steps li[data-state="done"] .mark {
+  border-color: var(--pass);
+  background: var(--pass)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.5l2.5 2.5 4.5-5.5' fill='none' stroke='%230b0e14' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 14px no-repeat;
+}
+
+.steps li[data-state="failed"] {
+  color: var(--text-1);
+}
+
+.steps li[data-state="failed"] .mark {
+  border-color: var(--fail);
+  background: var(--fail);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.error {
+  margin: 16px 0 0;
+  padding: 12px;
+  max-height: 160px;
+  overflow: auto;
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-2);
+  font: 12px/18px ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+/* Validation results, docked over the bottom of the terminal. */
+.results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 60%;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border-top: 1px solid var(--line-strong);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.results[hidden] {
+  display: none;
+}
+
+.results header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 500;
+}
+
+.results[data-outcome="pass"] #results-summary {
+  color: var(--pass);
+}
+
+.results ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
+}
+
+.results li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 10px;
+  padding: 8px 16px;
+}
+
+.results li + li {
+  border-top: 1px solid var(--line);
+}
+
+.results .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.results .icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.results li[data-state="pass"] .icon {
+  color: var(--pass);
+}
+
+.results li[data-state="fail"] .icon {
+  color: var(--fail);
+}
+
+.results li[data-state="running"] .icon {
+  color: var(--accent);
+}
+
+.results .body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.results li[data-state="pending"] .name {
+  color: var(--muted);
+}
+
+.results .detail {
+  font: 12px/18px ui-monospace, Menlo, Consolas, monospace;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.results .hint {
+  color: var(--text-2);
+}
+
+.results .detail:empty,
+.results .hint:empty {
+  display: none;
+}
+
+/* Narrow (a phone, or a narrow column on the training site): the bar takes
+   two lines, the title and the button, then the ready indicator. */
+@media (max-width: 520px) {
+  .lab-bar {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 4px 12px;
+    padding: 8px 10px 8px 14px;
+  }
+
+  .lab-title {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lab-bar button.primary {
+    order: 2;
+    height: 30px;
+    padding: 0 12px;
+  }
+
+  .readiness {
+    order: 3;
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .readiness .label {
+    max-width: none;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .setup-card {
+    padding: 18px;
+  }
+
+  .results li {
+    padding: 8px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .readiness[data-state="working"] .dot,
+  .steps li[data-state="active"] .mark {
+    animation: none;
+  }
+}

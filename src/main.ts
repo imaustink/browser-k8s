@@ -1,290 +1,409 @@
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import "@xterm/xterm/css/xterm.css";
 
 import "./style.css";
-import { loadConfig } from "./config";
-import { createEmulator } from "./emulator";
-import { GuestNetwork } from "./net/guest-network";
-import type { V86Instance } from "./v86";
+import {
+  assets,
+  checkCluster,
+  CPU_CHOICES,
+  fmtMiB,
+  formatNodes,
+  hostInfo,
+  initialCluster,
+  MAX_NODES,
+  MEMORY_CHOICES,
+  normalizeNode,
+  orderNodes,
+  PRESETS,
+  type NodeRole,
+  type NodeSpec,
+} from "./config";
+import { bootCluster, planNodes, type Cluster } from "./k8s";
+import { detectSupport } from "./support";
+import { Telemetry } from "./telemetry";
+import { say, TerminalPanes } from "./terminals";
 
-const statusEl = document.getElementById("status") as HTMLSpanElement;
-
-function setStatus(text: string): void {
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const statusEl = $<HTMLSpanElement>("status");
+const setStatus = (text: string): void => {
   statusEl.textContent = text;
-}
-
-// --- Terminal -------------------------------------------------------------
-
-const term = new Terminal({
-  cursorBlink: true,
-  convertEol: false,
-  fontFamily: "ui-monospace, Menlo, Consolas, monospace",
-  fontSize: 14,
-  theme: { background: "#000000" },
-  scrollback: 5000,
-});
-const fitAddon = new FitAddon();
-term.loadAddon(fitAddon);
-term.open(document.getElementById("terminal") as HTMLDivElement);
-fitAddon.fit();
-window.addEventListener("resize", () => fitAddon.fit());
-
-// --- Emulator -------------------------------------------------------------
-
-let emulator: V86Instance;
-try {
-  emulator = createEmulator(loadConfig());
-} catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
-  setStatus("error");
-  term.write(`\r\n\x1b[31mFailed to start emulator:\x1b[0m\r\n${message}\r\n`);
-  throw err;
-}
-
-// Buffer serial output and flush once per frame so we don't thrash xterm
-// when the guest produces a burst of bytes (e.g. during boot).
-let outBuffer: number[] = [];
-let flushScheduled = false;
-function flushOutput(): void {
-  flushScheduled = false;
-  if (outBuffer.length === 0) return;
-  term.write(new Uint8Array(outBuffer));
-  outBuffer = [];
-}
-
-// --- Guest tty size sync --------------------------------------------------
-// A raw serial line carries no winsize/SIGWINCH channel, so the guest console
-// defaults to 80 columns and long lines (notably pasted commands) wrap at
-// column 80 even when the terminal is far wider. We push the real size to the
-// guest with `stty` whenever it changes. Running `stty` would normally echo a
-// visible command and a fresh prompt; since we own the xterm view we hide that
-// round-trip from the display.
-//
-// We can't hide it by matching the reprinted prompt alone: busybox's line
-// editor redraws the prompt as it ingests the injected bytes, so the prompt
-// string shows up early and a naive matcher stops too soon. Instead we append
-// `printf '\001\001'`, which the guest emits as the raw bytes 0x01 0x01 *only
-// when the command executes*. The command's own echo contains the literal text
-// "\001" (backslash, digits), never the raw control bytes, so the sentinel is
-// unambiguous. We drop everything up to the sentinel (hides the echo + any
-// redraw), then drop the single prompt the shell reprints after it.
-
-const SENTINEL = "\x01\x01";
-const PROMPT_RE = /[#$%>] $/;
-const PROMPT_ENDS = new Set([0x23, 0x24, 0x25, 0x3e]); // # $ % >
-
-let sentCols = 0;
-let sentRows = 0;
-// Latched true once the shell's first prompt appears, so we never inject into
-// the boot stream and don't depend on the live line state being a clean prompt
-// at the exact moment a sync is requested.
-let shellUp = false;
-// Text of the line currently on screen (reset at each newline).
-let visibleLine = "";
-// phase 0 = waiting for the execution sentinel; phase 1 = dropping the prompt.
-let suppress: { phase: number; sIdx: number; prev: number; dropped: number } | null = null;
-let resyncPending = false;
-
-function appendByte(byte: number): void {
-  outBuffer.push(byte);
-  if (byte === 0x0a || byte === 0x0d) {
-    visibleLine = "";
-  } else if (byte >= 0x20 && byte < 0x7f) {
-    visibleLine += String.fromCharCode(byte);
-    if (!shellUp && PROMPT_RE.test(visibleLine)) shellUp = true;
-  }
-  if (!flushScheduled) {
-    flushScheduled = true;
-    requestAnimationFrame(flushOutput);
-  }
-}
-
-emulator.add_listener("serial0-output-byte", (value) => {
-  const byte = value as number;
-  if (suppress) {
-    suppress.dropped++;
-    if (suppress.phase === 0) {
-      // Drop the echoed command (and any line-editor redraw) until the guest
-      // emits the raw sentinel bytes that only `printf` execution produces.
-      if (byte === SENTINEL.charCodeAt(suppress.sIdx)) {
-        if (++suppress.sIdx === SENTINEL.length) {
-          suppress.phase = 1;
-          suppress.prev = 0;
-        }
-      } else {
-        suppress.sIdx = byte === SENTINEL.charCodeAt(0) ? 1 : 0;
-      }
-    } else {
-      // Drop the reprinted prompt up to and including its trailing "<sigil> ".
-      if (byte === 0x20 && PROMPT_ENDS.has(suppress.prev)) {
-        suppress = null;
-        if (resyncPending) {
-          resyncPending = false;
-          syncGuestTtySize();
-        }
-      } else {
-        suppress.prev = byte;
-      }
-    }
-    // Safety valve: never swallow output forever if the round-trip goes awry.
-    if (suppress && suppress.dropped > 4096) suppress = null;
-    return;
-  }
-  appendByte(byte);
-});
-
-function syncGuestTtySize(): void {
-  // Wait until the shell is actually up so we never inject into the boot stream.
-  if (!shellUp) return;
-  if (term.cols === sentCols && term.rows === sentRows) return;
-  // Don't start a second hidden round-trip while one is in flight; re-check the
-  // size once it finishes.
-  if (suppress) {
-    resyncPending = true;
-    return;
-  }
-  sentCols = term.cols;
-  sentRows = term.rows;
-  suppress = { phase: 0, sIdx: 0, prev: 0, dropped: 0 };
-  emulator.serial0_send(`stty cols ${term.cols} rows ${term.rows};printf '\\001\\001'\n`);
-}
-
-term.onData((data) => {
-  // The user is interacting, so the shell is at (or near) a prompt — sync the
-  // size first so their input echoes and wraps at the real width.
-  syncGuestTtySize();
-  emulator.serial0_send(data);
-});
-
-// Re-sync live on window resize, debounced so a window drag doesn't fire a
-// burst of syncs. Only when sitting at a clean prompt, so a resize never
-// corrupts a half-typed command.
-let resizeTimer: number | undefined;
-term.onResize(() => {
-  if (resizeTimer !== undefined) clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => {
-    if (PROMPT_RE.test(visibleLine)) syncGuestTtySize();
-  }, 120);
-});
-
-// --- Status wiring --------------------------------------------------------
-
-emulator.add_listener("download-progress", (data) => {
-  const p = data as { file_name?: string; loaded?: number; total?: number };
-  if (p.total) {
-    const pct = Math.floor(((p.loaded ?? 0) / p.total) * 100);
-    setStatus(`downloading ${p.file_name ?? "image"} ${pct}%`);
-  } else {
-    setStatus(`downloading ${p.file_name ?? "image"}…`);
-  }
-});
-
-emulator.add_listener("download-error", (data) => {
-  const p = data as { file_name?: string };
-  setStatus(`download error: ${p.file_name ?? "image"}`);
-});
-
-emulator.add_listener("emulator-ready", () => setStatus("booting…"));
-emulator.add_listener("emulator-started", () => {
-  setStatus("running");
-  term.focus();
-});
-
-// --- HTTP forwarder (browser -> Pod via the guest NIC) --------------------
-// A virtual peer on the guest LAN (10.0.2.2) bridged to v86's emulated NIC:
-// the guest forwards our traffic to Pod IPs, so the browser can speak HTTP to
-// a Pod or NodePort-less Service directly.
-
-const guestNet = new GuestNetwork({
-  send: (frame) => emulator.bus.send("net0-receive", frame),
-});
-emulator.add_listener("net0-send", (data) => guestNet.onFrame(data as Uint8Array));
-// Handy for ad-hoc use from the devtools console: `await k8sNet.httpGet(url)`.
-(window as unknown as { k8sNet: GuestNetwork }).k8sNet = guestNet;
-
-const httpForm = document.getElementById("http-form") as HTMLFormElement;
-const httpUrl = document.getElementById("http-url") as HTMLInputElement;
-const httpGo = document.getElementById("http-go") as HTMLButtonElement;
-const httpCancel = document.getElementById("http-cancel") as HTMLButtonElement;
-const httpStatus = document.getElementById("http-status") as HTMLDivElement;
-const httpFrame = document.getElementById("http-frame") as HTMLIFrameElement;
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-// Each poll run bumps this token; the in-flight loop compares against it and
-// bails the moment a newer run (or a cancel / URL edit) supersedes it, so only
-// one preview loop is ever live.
-let httpPollToken = 0;
+};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Reflect whether a poll loop is running in the button states: Fetch is disabled
-// while polling, Cancel only enabled while polling.
-function setPolling(active: boolean): void {
-  httpGo.disabled = active;
-  httpCancel.disabled = !active;
+// --- Unsupported browsers ---------------------------------------------------
+
+function showUnsupported(title: string, detail: string, problems: string[]): void {
+  const banner = $<HTMLDivElement>("unsupported");
+  (banner.querySelector(".title") as HTMLElement).textContent = title;
+  (banner.querySelector(".detail") as HTMLElement).textContent = detail;
+  (banner.querySelector(".problems") as HTMLElement).textContent = problems.length
+    ? `Details: ${problems.join("; ")}.`
+    : "";
+  banner.hidden = false;
+  setStatus("unsupported browser");
 }
 
-// Stop any in-flight poll loop (bumping the token makes the loop bail).
+// --- Launcher ---------------------------------------------------------------
+// Configure the nodes (role, CPUs, memory), then launch. The configuration
+// lives in the URL (?nodes=), so a link or a reload brings it back.
+
+const ROLE_LABEL: Record<NodeRole, string> = { server: "Control plane", agent: "Worker" };
+
+function urlFor(nodes: NodeSpec[], launch: boolean): string {
+  // Built by hand so the node list stays readable (cp:2:2048, not cp%3A2%3A2048).
+  const url = new URL(window.location.href);
+  url.search = `?nodes=${formatNodes(nodes)}${launch ? "&launch=1" : ""}`;
+  return url.href;
+}
+
+function option(value: number | string, label: string, selected: boolean): HTMLOptionElement {
+  const o = document.createElement("option");
+  o.value = String(value);
+  o.textContent = label;
+  o.selected = selected;
+  return o;
+}
+
+function showLauncher(start: NodeSpec[]): Promise<NodeSpec[]> {
+  let nodes = orderNodes(start);
+  const launcher = $<HTMLElement>("launcher");
+  const list = $<HTMLTableSectionElement>("node-list");
+  const presets = $<HTMLDivElement>("presets");
+  const summary = $<HTMLDivElement>("cluster-summary");
+  const notes = $<HTMLUListElement>("cluster-notes");
+  const launchBtn = $<HTMLButtonElement>("launch");
+  const share = $<HTMLAnchorElement>("share-link");
+  const addServer = $<HTMLButtonElement>("add-server");
+  const addAgent = $<HTMLButtonElement>("add-agent");
+
+  for (const preset of PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "preset";
+    b.dataset.preset = preset.id;
+    b.innerHTML = `<strong></strong><span></span>`;
+    (b.querySelector("strong") as HTMLElement).textContent = preset.label;
+    (b.querySelector("span") as HTMLElement).textContent = preset.detail;
+    b.addEventListener("click", () => {
+      nodes = preset.nodes();
+      render();
+    });
+    presets.append(b);
+  }
+
+  const render = (): void => {
+    nodes = orderNodes(nodes);
+    const planned = planNodes(nodes);
+    list.replaceChildren(
+      ...nodes.map((node, i) => {
+        const tr = document.createElement("tr");
+        const name = document.createElement("td");
+        name.className = "node-name";
+        name.textContent = planned[i].name;
+
+        const role = document.createElement("select");
+        role.setAttribute("aria-label", `${planned[i].name} role`);
+        for (const r of ["server", "agent"] as NodeRole[]) role.append(option(r, ROLE_LABEL[r], r === node.role));
+        role.addEventListener("change", () => {
+          nodes[i] = normalizeNode({ ...node, role: role.value as NodeRole });
+          render();
+        });
+
+        const cpus = document.createElement("select");
+        cpus.setAttribute("aria-label", `${planned[i].name} CPUs`);
+        for (const c of CPU_CHOICES) cpus.append(option(c, String(c), c === node.cpus));
+        cpus.addEventListener("change", () => {
+          nodes[i] = { ...node, cpus: Number(cpus.value) };
+          render();
+        });
+
+        const mem = document.createElement("select");
+        mem.setAttribute("aria-label", `${planned[i].name} memory`);
+        for (const m of MEMORY_CHOICES[node.role]) mem.append(option(m, fmtMiB(m), m === node.memoryMiB));
+        mem.addEventListener("change", () => {
+          nodes[i] = { ...node, memoryMiB: Number(mem.value) };
+          render();
+        });
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "remove";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", `Remove ${planned[i].name}`);
+        remove.disabled = nodes.length === 1;
+        remove.addEventListener("click", () => {
+          nodes.splice(i, 1);
+          render();
+        });
+
+        for (const el of [name, role, cpus, mem, remove]) {
+          if (el === name) {
+            tr.append(el);
+          } else {
+            const td = document.createElement("td");
+            td.append(el);
+            tr.append(td);
+          }
+        }
+        return tr;
+      }),
+    );
+
+    const cpuTotal = nodes.reduce((s, n) => s + n.cpus, 0);
+    const memTotal = nodes.reduce((s, n) => s + n.memoryMiB, 0);
+    const host = hostInfo();
+    const device = [host.cores && `${host.cores} cores`, host.memoryGiB && `${host.memoryGiB >= 8 ? "8+" : host.memoryGiB} GB memory`]
+      .filter(Boolean)
+      .join(", ");
+    summary.textContent =
+      `${nodes.length} node${nodes.length === 1 ? "" : "s"} · ${cpuTotal} virtual CPUs · up to ${fmtMiB(memTotal)} memory` +
+      (device ? `   (this device: ${device})` : "");
+
+    const check = checkCluster(nodes);
+    notes.replaceChildren(
+      ...[...check.errors.map((t) => ["error", t]), ...check.warnings.map((t) => ["warning", t])].map(([kind, text]) => {
+        const li = document.createElement("li");
+        li.className = kind;
+        li.textContent = text;
+        return li;
+      }),
+    );
+    launchBtn.disabled = check.errors.length > 0;
+    addServer.disabled = addAgent.disabled = nodes.length >= MAX_NODES;
+    share.href = urlFor(nodes, false);
+    for (const b of presets.querySelectorAll<HTMLButtonElement>(".preset")) {
+      const preset = PRESETS.find((p) => p.id === b.dataset.preset);
+      b.classList.toggle("active", !!preset && formatNodes(preset.nodes()) === formatNodes(nodes));
+    }
+    history.replaceState(null, "", urlFor(nodes, false));
+  };
+
+  addServer.addEventListener("click", () => {
+    nodes.push({ role: "server", cpus: 2, memoryMiB: 2048 });
+    render();
+  });
+  addAgent.addEventListener("click", () => {
+    nodes.push({ role: "agent", cpus: 2, memoryMiB: 1024 });
+    render();
+  });
+
+  render();
+  launcher.hidden = false;
+  setStatus("configure your cluster");
+  return new Promise((resolve) => {
+    launchBtn.addEventListener("click", () => {
+      launcher.hidden = true;
+      resolve(nodes);
+    });
+  });
+}
+
+// --- Terminals ------------------------------------------------------------------
+
+const terminals = new TerminalPanes($<HTMLElement>("nodetabs"), $<HTMLDivElement>("terminal"));
+
+// --- Pod preview --------------------------------------------------------------
+// GETs a URL from inside the first control-plane node (with curl), so Pod IPs,
+// Service ClusterIPs and NodePorts on localhost all work, and shows the
+// response. Polls until the server answers, since the Pod may still be starting.
+
+const httpForm = $<HTMLFormElement>("http-form");
+const httpUrl = $<HTMLInputElement>("http-url");
+const httpGo = $<HTMLButtonElement>("http-go");
+const httpCancel = $<HTMLButtonElement>("http-cancel");
+const httpStatus = $<HTMLDivElement>("http-status");
+const httpFrame = $<HTMLIFrameElement>("http-frame");
+
+const escapeHtml = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// Each poll run bumps the token; a loop bails as soon as a newer run (or a
+// cancel, or an edit to the URL) supersedes it, so only one is ever live.
+let pollToken = 0;
+let cluster: Cluster | null = null;
+// Live cluster state for a page in the preview that asks for it (the demo page draws it).
+const telemetry = new Telemetry(httpFrame, () => cluster, assets());
+
+function setPolling(on: boolean): void {
+  httpGo.disabled = on || !cluster;
+  httpCancel.disabled = !on;
+}
+
 function stopPolling(): void {
-  httpPollToken++;
+  pollToken++;
   setPolling(false);
 }
 
 async function startPolling(url: string): Promise<void> {
-  if (!url) return;
-  const token = ++httpPollToken;
+  if (!url || !cluster) return;
+  const token = ++pollToken;
   setPolling(true);
   httpFrame.removeAttribute("srcdoc");
-  // Poll until the server answers (the Pod/Service may still be coming up), then
-  // render its response as soon as it's reachable — no manual retrying needed.
   let attempt = 0;
-  while (token === httpPollToken) {
+  while (token === pollToken) {
     attempt++;
-    httpStatus.textContent =
-      attempt === 1 ? `→ GET ${url}…` : `waiting for ${url}… (attempt ${attempt})`;
+    httpStatus.textContent = attempt === 1 ? `→ GET ${url}…` : `waiting for ${url}… (attempt ${attempt})`;
     try {
-      // Short per-attempt timeout so a not-yet-listening server retries quickly.
-      const res = await guestNet.httpGet(url, 5000);
-      if (token !== httpPollToken) return; // superseded while awaiting
+      const started = performance.now();
+      const res = await cluster.httpGet(url, 5000);
+      if (token !== pollToken) return;
+      telemetry.reset();
+      telemetry.fetched({
+        url,
+        node: cluster.nodes[0].name,
+        status: res.status,
+        bytes: new TextEncoder().encode(res.text).length,
+        ms: Math.round(performance.now() - started),
+        attempts: attempt,
+      });
       httpStatus.textContent = `HTTP ${res.status} ${res.statusText}`.trim();
-      const contentType = res.headers["content-type"] ?? "";
-      const looksHtml = contentType.includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
-      // srcdoc renders in an opaque-origin sandboxed frame (no allow-same-origin),
-      // so the Pod's page can't reach back into this document.
+      const looksHtml = (res.headers["content-type"] ?? "").includes("html") || /^\s*<(?:!doctype|html)/i.test(res.text);
+      // srcdoc renders in an opaque-origin sandboxed frame (no
+      // allow-same-origin), so the Pod's page cannot reach this document.
       httpFrame.srcdoc = looksHtml
         ? res.text
         : `<pre style="margin:0;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word">${escapeHtml(res.text)}</pre>`;
       break;
-    } catch {
-      if (token !== httpPollToken) return; // superseded while awaiting
-      // Server not up yet (refused/timed out); wait briefly and try again.
-      await sleep(1000);
+    } catch (err) {
+      if (token !== pollToken) return;
+      if (err instanceof Error && /only http/.test(err.message)) {
+        httpStatus.textContent = err.message;
+        break;
+      }
+      await sleep(2000);
     }
   }
-  if (token === httpPollToken) setPolling(false);
+  if (token === pollToken) setPolling(false);
 }
 
 httpForm.addEventListener("submit", (event) => {
   event.preventDefault();
   void startPolling(httpUrl.value.trim());
 });
-
-// Cancel button stops the active poll loop.
 httpCancel.addEventListener("click", () => {
   stopPolling();
   httpStatus.textContent = "Stopped.";
 });
-
-// Editing the URL cancels the running poll so it never keeps hitting a stale
-// target while the user is typing a new one; they re-run with Fetch / Enter.
 httpUrl.addEventListener("input", () => stopPolling());
 
-// Auto-start polling the default URL on page load so the preview appears as soon
-// as the server is reachable, with no manual click.
-void startPolling(httpUrl.value.trim());
+// Expand: the preview takes the workspace (the terminal hides) and back.
+const httpExpand = $<HTMLButtonElement>("http-expand");
+httpExpand.addEventListener("click", () => {
+  const expanded = $<HTMLDivElement>("workspace").classList.toggle("preview-expanded");
+  httpExpand.textContent = expanded ? "Collapse" : "Expand";
+  httpExpand.setAttribute("aria-pressed", String(expanded));
+  if (!expanded) terminals.active?.fit.fit();
+});
+
+// Splitter: the bar between the terminal and the preview sets the preview's
+// share of the workspace (kept across reloads). Double-click resets it.
+const PREVIEW_DEFAULT = 60;
+const PREVIEW_KEY = "browser-k8s.preview-size";
+const splitter = $<HTMLDivElement>("splitter");
+const workspace = $<HTMLDivElement>("workspace");
+function setPreviewSize(percent: number, save = false): void {
+  const p = Math.round(Math.min(85, Math.max(15, percent)));
+  workspace.style.setProperty("--preview-size", `${p}%`);
+  splitter.setAttribute("aria-valuenow", String(p));
+  if (save) localStorage.setItem(PREVIEW_KEY, String(p));
+}
+setPreviewSize(Number(localStorage.getItem(PREVIEW_KEY)) || PREVIEW_DEFAULT);
+splitter.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  splitter.setPointerCapture(e.pointerId);
+  document.body.classList.add("resizing");
+  const box = workspace.getBoundingClientRect();
+  const move = (ev: PointerEvent) => setPreviewSize(((box.bottom - ev.clientY) / box.height) * 100);
+  const up = () => {
+    splitter.removeEventListener("pointermove", move);
+    document.body.classList.remove("resizing");
+    setPreviewSize(parseFloat(workspace.style.getPropertyValue("--preview-size")), true);
+  };
+  splitter.addEventListener("pointermove", move);
+  splitter.addEventListener("pointerup", up, { once: true });
+  splitter.addEventListener("pointercancel", up, { once: true });
+});
+splitter.addEventListener("dblclick", () => setPreviewSize(PREVIEW_DEFAULT, true));
+splitter.addEventListener("keydown", (e) => {
+  const step = e.key === "ArrowUp" ? 5 : e.key === "ArrowDown" ? -5 : 0;
+  if (!step) return;
+  e.preventDefault();
+  setPreviewSize(parseFloat(workspace.style.getPropertyValue("--preview-size")) + step, true);
+});
+
+// --- Boot -------------------------------------------------------------------
+
+function clusterStatus(c: Cluster): string {
+  const ready = c.nodes.filter((n) => n.state === "ready").length;
+  const failed = c.nodes.filter((n) => n.state === "failed").length;
+  const mem = fmtMiB(c.nodes.reduce((s, n) => s + n.memoryMiB, 0));
+  if (c.nodes.length === 1) return c.nodes[0].state === "ready" ? `ready · ${c.nodes[0].memoryMiB} MiB` : "starting Kubernetes…";
+  if (failed) return `${failed} node${failed === 1 ? "" : "s"} failed · ${ready}/${c.nodes.length} ready`;
+  return c.nodes[0].state === "ready" ? `ready · ${c.nodes.length} nodes · ${mem}` : `starting Kubernetes… ${ready}/${c.nodes.length} nodes ready`;
+}
+
+async function main(): Promise<void> {
+  setPolling(false);
+  setStatus("checking browser…");
+  const support = await detectSupport();
+  if (!support.ok) {
+    showUnsupported(support.title, support.detail, support.problems);
+    return;
+  }
+
+  const initial = initialCluster();
+  const specs = initial.launch ? initial.nodes : await showLauncher(initial.nodes);
+  // A reload (or a shared link) brings back the same cluster; "New cluster" goes back to the launcher.
+  history.replaceState(null, "", urlFor(specs, true));
+  const newCluster = $<HTMLAnchorElement>("new-cluster");
+  newCluster.href = urlFor(specs, false);
+  newCluster.hidden = false;
+
+  $<HTMLDivElement>("workspace").hidden = false;
+  const planned = planNodes(specs);
+  // The panes exist before the VMs do, so the terminal can show boot progress.
+  terminals.create(planned);
+  const firstPane = terminals.showFirst();
+  say(
+    firstPane.term,
+    `\x1b[90mbrowser-k8s: booting ${
+      planned.length === 1
+        ? `Linux (unkernel, ${planned[0].cpus} CPUs, ${planned[0].memoryMiB} MiB)`
+        : `${planned.length} nodes (${planned.map((n) => n.name).join(", ")})`
+    } — about a minute to a running cluster.\x1b[0m\n`,
+  );
+
+  try {
+    cluster = await bootCluster(specs, assets(), {
+      onStatus: setStatus,
+      onNode: (node) => {
+        const pane = terminals.panes.find((p) => p.node.name === node.name);
+        if (pane) terminals.update(pane, node);
+        if (cluster) setStatus(clusterStatus(cluster));
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    setStatus("error");
+    say(firstPane.term, `\n\x1b[31mFailed to start:\x1b[0m\n${message}\n`);
+    throw err;
+  }
+  const c = cluster;
+  terminals.attach(c);
+  for (const n of c.nodes) {
+    if (n.memoryMiB < n.requestedMiB) {
+      say(firstPane.term, `\x1b[33mThe browser could not reserve ${n.requestedMiB} MiB for ${n.name}; it runs with ${n.memoryMiB} MiB.\x1b[0m\n`);
+    }
+  }
+  // Handy from the devtools console: `await k8s.nodes[0].guest.exec("kubectl", ["get", "nodes"])`.
+  (window as unknown as { k8s: Cluster }).k8s = c;
+  setStatus(clusterStatus(c));
+  terminals.select(c, firstPane);
+  setPolling(false);
+  if (await c.ready) {
+    setStatus(clusterStatus(c));
+    void startPolling(httpUrl.value.trim());
+  } else {
+    setStatus("Kubernetes failed to start (see the terminal)");
+  }
+}
+
+void main();
