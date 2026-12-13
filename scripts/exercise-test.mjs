@@ -96,16 +96,25 @@ async function inline(name, launcher, hostUrl, { solve }) {
   const browser = await launcher.launch(name === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
   try {
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
-    // Fetch the service worker slowly, as over a real network: the lab must
-    // wait for it to install, not give up.
+    // The lab's own console (not the guests' kernel logs), for a failure.
+    const consoleLines = [];
+    page.on("console", (m) => {
+      if (m.type() !== "debug") consoleLines.push(`  ${m.type()}: ${m.text().slice(0, 300)}`);
+    });
+    // Over a real network the service worker and the lab's script arrive in
+    // either order. SLOW=worker (default) fetches the worker slowly, SLOW=lab
+    // the lab's module: the worker then activates and claims the page before
+    // the module runs. Either way the lab must reach ready.
+    const slow = process.env.SLOW ?? "worker";
     let swFetches = 0;
-    await page.context().route("**/coi-serviceworker.js", async (route) => {
-      if (swFetches++) await new Promise((r) => setTimeout(r, 4000));
+    await page.context().route(slow === "lab" ? "**/assets/exercise-*.js" : "**/coi-serviceworker.js", async (route) => {
+      if (slow === "lab" || swFetches++) await new Promise((r) => setTimeout(r, 4000));
       await route.continue();
     });
     await page.goto(hostUrl);
     const s = await waitFor(page, ["ready", "failed", "unsupported"], 300);
-    if (s !== "ready") throw new Error(`the lab is ${s}: ${JSON.stringify((await page.evaluate(() => events)).at(-1))}`);
+    if (s !== "ready")
+      throw new Error(`the lab is ${s}: ${JSON.stringify((await page.evaluate(() => events)).at(-1))}\n${consoleLines.join("\n")}`);
     // A first visit installs the service worker and reloads the lab: the page
     // must not hear "unsupported" on the way.
     const states = (await page.evaluate(() => events)).filter(([t]) => t === "k8s-exercise-status").map(([, d]) => d.state);

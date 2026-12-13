@@ -180,12 +180,28 @@ function fail(stepId: string | null, message: string): void {
 // ---- When this browser can't run the cluster here --------------------------------
 
 // Whether this page loaded through the service worker, and so with the
-// headers it adds. Read now: when the worker activates it claims the page
-// (clients.claim), and controller is set without the page having them.
-const loadedThroughWorker = Boolean(navigator.serviceWorker?.controller);
+// headers it adds. exercise.html records it before anything else runs: when
+// the worker activates it claims the page (clients.claim), which sets
+// controller without the page having the headers, and that can happen before
+// this module runs.
+declare global {
+  interface Window {
+    labLoadedThroughWorker?: boolean;
+  }
+}
+const loadedThroughWorker = window.labLoadedThroughWorker ?? Boolean(navigator.serviceWorker?.controller);
 const RELOADED = "browser-k8s.lab-reloaded";
 /** sessionStorage, which a browser blocking third-party storage may refuse in an iframe. */
 const session = {
+  available(): boolean {
+    try {
+      sessionStorage.setItem("browser-k8s.probe", "1");
+      sessionStorage.removeItem("browser-k8s.probe");
+      return true;
+    } catch {
+      return false;
+    }
+  },
   get(key: string): string | null {
     try {
       return sessionStorage.getItem(key);
@@ -198,22 +214,28 @@ const session = {
       if (value === null) sessionStorage.removeItem(key);
       else sessionStorage.setItem(key, value);
     } catch {
-      // No storage: the reload guard is loadedThroughWorker alone.
+      // No storage: swSettled guards its reload with loadedThroughWorker.
     }
   },
 };
 
 /**
  * On a first visit, waits for the service worker to install, then reloads
- * this page once so it loads through the worker and is isolated (coi-serviceworker
- * only reloads if the worker is active by the time it registers, which over a
- * real network it often isn't). Returns, so the lab shows its fallback, when
- * there's no worker, it never activates (15 s), or the page has already been
- * reloaded through it: then the browser can't isolate the page here.
+ * this page once so it loads through the worker and is isolated. The
+ * worker's own script reloads only if the worker is active by the time it
+ * registers, which over a real network it often isn't; and the worker claims
+ * the page when it activates, so whether the page has its headers can't be
+ * told from controller. So the lab reloads once per tab whenever it isn't
+ * isolated, and returns (to show its fallback) only when there's no worker,
+ * it never activates (15 s), or it has already reloaded: then the browser
+ * can't isolate the page here. Without storage, a page that loaded through
+ * the worker counts as reloaded, so it can't loop.
  */
 async function swSettled(): Promise<void> {
   const sw = navigator.serviceWorker;
-  if (!sw || !isSecureContext || loadedThroughWorker || session.get(RELOADED)) return;
+  if (!sw || !isSecureContext) return;
+  const reloaded = session.available() ? session.get(RELOADED) !== null : loadedThroughWorker;
+  if (reloaded) return;
   const active = await Promise.race([sw.ready.then(() => true), sleep(15000).then(() => false)]);
   if (!active) return;
   session.set(RELOADED, "1");
@@ -335,6 +357,7 @@ async function main(): Promise<void> {
     // "unsupported" for a page about to work. Once it controls the page and
     // the page still isn't isolated, the browser can't do it here.
     await swSettled();
+    console.info(`lab: not isolated (loaded through the service worker: ${loadedThroughWorker}, reloaded: ${session.get(RELOADED) !== null})`);
     return showFallback(
       "Open the lab in its own window",
       "This browser can only run the cluster in its own window here (Chrome and Edge can run it right on this page). " +
