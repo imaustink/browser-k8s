@@ -211,32 +211,41 @@ const session = {
 };
 
 /**
- * On a first visit, waits for the service worker to take control of this
- * page, then reloads it so it loads through the worker, with its headers,
+ * On a first visit, waits for the service worker to activate, then reloads
+ * this page so it loads through the worker, with its headers,
  * and is isolated. The worker's own script reloads only if the worker is
  * active by the time it registers, which over a real network it often
- * isn't. Waiting for control, not just for an active worker, matters: a
- * reload while the worker is still activating can miss it.
+ * isn't. It waits until the worker has finished activating: a reload while
+ * it's still activating can miss it.
  *
  * Returns, so the lab shows its fallback, when the page did load through the
  * worker (then the browser can't isolate it here), there's no worker, it
- * never takes control (15 s), or the lab has reloaded twice already.
+ * never activates (15 s), or the lab has reloaded twice already.
  */
 async function swSettled(): Promise<void> {
   const sw = navigator.serviceWorker;
   if (!sw || !isSecureContext || loadedThroughWorker) return;
   const reloads = Number(session.get(RELOADED) ?? 0);
   if (reloads >= 2) return;
-  const controlled = await Promise.race([
-    sw.controller
-      ? Promise.resolve(true)
-      : new Promise<boolean>((resolve) => sw.addEventListener("controllerchange", () => resolve(true), { once: true })),
-    sleep(15000).then(() => false),
-  ]);
-  if (!controlled) return;
+  if (!(await workerActivated(sw, 15000))) return;
   session.set(RELOADED, String(reloads + 1));
   location.reload();
   await new Promise(() => {}); // the reload ends this page
+}
+
+/**
+ * Waits until this page's service worker has finished activating: from then
+ * on, a navigation goes through it, whether or not it has claimed this page.
+ * (ready resolves while it's still activating, and controllerchange only
+ * fires if it claims this page, which it may not for a page that loaded
+ * while it was installing.)
+ */
+async function workerActivated(sw: ServiceWorkerContainer, timeoutMs: number): Promise<boolean> {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(250)) {
+    const registration = await sw.getRegistration();
+    if (registration?.active?.state === "activated") return true;
+  }
+  return false;
 }
 
 function showFallback(title: string, text: string, src: Source | null): void {
@@ -353,7 +362,9 @@ async function main(): Promise<void> {
     // "unsupported" for a page about to work. Once it controls the page and
     // the page still isn't isolated, the browser can't do it here.
     await swSettled();
-    console.info(`lab: not isolated (loaded through the service worker: ${loadedThroughWorker}, reloads: ${session.get(RELOADED) ?? 0})`);
+    const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+    const worker = registration ? (["installing", "waiting", "active"] as const).map((k) => `${k}=${registration[k]?.state ?? "-"}`).join(" ") : "none";
+    console.info(`lab: not isolated (loaded through the service worker: ${loadedThroughWorker}, reloads: ${session.get(RELOADED) ?? 0}, worker: ${worker})`);
     return showFallback(
       "Open the lab in its own window",
       "This browser can only run the cluster in its own window here (Chrome and Edge can run it right on this page). " +
