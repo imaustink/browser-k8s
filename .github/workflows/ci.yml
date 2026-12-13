@@ -61,6 +61,7 @@ jobs:
           - { name: "app, WebKit, three nodes", browsers: webkit, serve: true, run: "npm run test:browser -- http://localhost:8080/ webkit multinode" }
           # The exercise component, on another site (it serves itself).
           - { name: "exercise, Chromium inline", browsers: chromium, run: "npm run test:exercise -- chromium" }
+          - { name: "exercise, Chromium inline, slow lab script", browsers: chromium, run: "SLOW=lab npm run test:exercise -- chromium" }
           - { name: "exercise, Firefox window", browsers: firefox, run: "npm run test:exercise -- firefox" }
           - { name: "exercise, Firefox isolated", browsers: firefox, run: "npm run test:exercise -- isolated-firefox" }
           - { name: "exercise, WebKit isolated", browsers: webkit, run: "npm run test:exercise -- isolated-webkit" }
