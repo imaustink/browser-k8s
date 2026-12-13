@@ -7,7 +7,7 @@
 #   1. Set "version" in packages/browser-k8s/package.json (e.g. 0.2.0) and
 #      merge that to main.
 #   2. Tag that commit vX.Y.Z and push the tag:
-#        git tag v0.2.0 && git push origin v0.2.0
+#        git tag -m v0.2.0 v0.2.0 && git push origin v0.2.0
 #
 # The tag must match the package's version, or nothing is published.
 #

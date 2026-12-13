@@ -1,6 +1,6 @@
 {
   "name": "browser-k8s",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "<k8s-exercise>: a real Kubernetes cluster on any web page, set up for one exercise, with a ready indicator and a button that checks the learner's work. It runs in the learner's browser, with no server.",
   "keywords": ["kubernetes", "k8s", "k3s", "exercise", "lab", "training", "web-component", "custom-element", "webassembly"],
