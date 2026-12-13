@@ -26,6 +26,18 @@
 #   K8S_PORT    host vsock port tapbridge connects to      (5555)
 #   K8S_DEMO    1: deploy the nginx demo once the cluster is up (1 on the
 #               first control-plane node)
+#   K8S_ADDONS  optional components, comma-separated (none):
+#                 loadbalancer  lb-controller, on the first control-plane
+#                               node, gives LoadBalancer Services the
+#                               nodes' addresses
+#                 ingress       Traefik as the Ingress controller, behind a
+#                               LoadBalancer Service (turns loadbalancer on)
+#                 gateway       the Gateway API's CRDs, Traefik as their
+#                               controller and one Gateway (turns
+#                               loadbalancer on)
+#                 metrics       k3s's metrics-server
+#                 storage       k3s's local-path-provisioner, the default
+#                               StorageClass
 #
 # Steps:
 #   1. links k3s (and kubectl/crictl/ctr, which are k3s itself) into PATH
@@ -34,12 +46,18 @@
 #      needs a default route
 #   3. puts k3s's data dir on a tmpfs: the cluster lives in RAM and is gone
 #      on reload, like every other change to the guest
-#   4. points k3s at the offline images, which it imports at start
+#   4. points k3s at the offline images, which it imports at start: the
+#      base set, plus each add-on's only when it is on (k3s reads and imports
+#      every image it is given, on every node; the add-ons' images go to the
+#      first control-plane node only)
 #   5. starts k3s: the first control-plane node with embedded etcd
 #      (--cluster-init) when more control-plane nodes will join it; else
-#      SQLite
+#      SQLite. The first control-plane node puts the add-ons' manifests in
+#      k3s's auto-deploy directory: Traefik (Ingress, the Gateway API, and its
+#      CRDs), metrics-server and local-path-provisioner, all pinned to it
 #   6. waits for this node to be Ready (the first control-plane node: for all
-#      nodes, then deploys the demo) and drops /run/k8s-ready
+#      nodes, then starts lb-controller for the load balancer and deploys the
+#      demo) and drops /run/k8s-ready
 set -eu
 DISK=/mnt/k8s
 DATA=/var/lib/rancher/k3s
@@ -54,6 +72,16 @@ TOKEN=${K8S_TOKEN:-browser-k8s}
 NODES=${K8S_NODES:-1}
 ETCD=${K8S_ETCD:-0}
 PORT=${K8S_PORT:-5555}
+ADDONS=",${K8S_ADDONS:-},"
+on() { case "$ADDONS" in *",$1,"*) echo 1 ;; *) echo 0 ;; esac; }
+LB=$(on loadbalancer)
+INGRESS=$(on ingress)
+GATEWAY=$(on gateway)
+METRICS=$(on metrics)
+STORAGE=$(on storage)
+# Traefik serves Ingress and the Gateway API, behind a LoadBalancer Service.
+TRAEFIK=0
+if [ "$INGRESS" = 1 ] || [ "$GATEWAY" = 1 ]; then TRAEFIK=1 LB=1; fi
 FIRST=0
 if [ "$ROLE" = server ] && { [ -z "$IP" ] || [ "$IP" = "$SERVER" ]; }; then FIRST=1; fi
 DEMO=${K8S_DEMO:-$FIRST}
@@ -65,7 +93,7 @@ grep -q " $NODE\$" /etc/hosts || echo "127.0.1.1 $NODE" >> /etc/hosts
 ln -sf "$DISK/k3s" /usr/local/bin/k3s
 for c in kubectl crictl ctr; do ln -sf k3s /usr/local/bin/$c; done
 install -m 755 "$DISK/bin/k8s-ready" /usr/local/bin/k8s-ready
-install -m 755 "$DISK/bin/web-demo" /usr/local/bin/web-demo
+install -m 755 "$DISK/bin/web-demo" "$DISK/bin/lb-controller" /usr/local/bin/
 mkdir -p /etc/kubernetes/demo && cp "$DISK/manifests/"* /etc/kubernetes/demo/
 install -m 644 "$DISK/profile.sh" /etc/profile.d/k8s.sh
 # Debian's root .bashrc does not read /etc/profile.d for non-login shells.
@@ -75,6 +103,7 @@ K8S_NODE=$NODE
 K8S_ROLE=$ROLE
 K8S_IP=$IP
 K8S_FIRST=$FIRST
+K8S_ADDONS=${K8S_ADDONS:-}
 EOF
 
 if [ -n "$IP" ]; then
@@ -105,6 +134,13 @@ COMMON="--node-name $NODE --kubelet-arg=image-gc-high-threshold=100 $NETARGS"
 if [ "$ROLE" = agent ]; then
 	K3S_ARGS="agent --server https://$SERVER:6443 --token $TOKEN $COMMON"
 else
+	# servicelb stays off even with the load balancer add-on: its Pods use
+	# hostPorts, which need an iptables match (multiport) the guest kernel
+	# lacks. lb-controller does its job instead. k3s's Traefik and Gateway API
+	# CRDs are Helm charts (klipper-helm, a 71 MB image and a minute of boot):
+	# the add-ons ship them as plain manifests instead.
+	# metrics-server and local-storage are k3s's own manifests, but the
+	# add-ons ship copies that run on the first control-plane node (below).
 	K3S_ARGS="server $COMMON --write-kubeconfig-mode 644 --disable traefik,servicelb,metrics-server,local-storage,gateway-api-crd"
 	if [ -n "$IP" ]; then
 		K3S_ARGS="$K3S_ARGS --token $TOKEN --advertise-address $IP --tls-san $IP"
@@ -121,6 +157,38 @@ mkdir -p "$DATA"
 mountpoint -q "$DATA" || mount -t tmpfs -o mode=755,size=75% k3s "$DATA"
 mkdir -p "$DATA/agent/images"
 for f in "$DISK"/images/*.tar; do ln -sf "$f" "$DATA/agent/images/"; done
+# The add-ons' Pods (Traefik, metrics-server, local-path-provisioner) all run
+# on the first control-plane node, and only it imports their images: k3s's
+# image store is in each node's memory (the tmpfs), and a 1 GiB worker has no
+# room for them. Their manifests go in k3s's auto-deploy directory, which k3s
+# applies (and re-applies until they take), with the node's name for
+# ADDON-NODE. Not traefik.yaml or the names of k3s's other manifests: k3s
+# deletes those, since its own are disabled.
+if [ "$FIRST" = 1 ]; then
+	for a in traefik metrics storage; do
+		case $a in traefik) want=$TRAEFIK ;; metrics) want=$METRICS ;; storage) want=$STORAGE ;; esac
+		[ "$want" = 1 ] || continue
+		for f in "$DISK"/images/addons/$a/*.tar; do ln -sf "$f" "$DATA/agent/images/"; done
+	done
+	M="$DATA/server/manifests"
+	mkdir -p "$M"
+	addon() { sed "s/hostname: ADDON-NODE\$/hostname: $NODE/" "$DISK/addons/$1" > "$M/browser-k8s-$1"; }
+	if [ "$TRAEFIK" = 1 ]; then
+		PROVIDERS=""
+		[ "$INGRESS" != 1 ] || PROVIDERS="$PROVIDERS --providers.kubernetesingress --providers.kubernetesingress.ingressendpoint.publishedservice=kube-system/traefik"
+		[ "$GATEWAY" != 1 ] || PROVIDERS="$PROVIDERS --providers.kubernetesgateway --providers.kubernetesgateway.statusaddress.service.name=traefik --providers.kubernetesgateway.statusaddress.service.namespace=kube-system"
+		addon traefik.yaml
+		awk -v p="$PROVIDERS" '/# PROVIDERS/ { n = split(p, a, " "); for (i = 1; i <= n; i++) print "            - " a[i]; next } { print }' \
+			"$M/browser-k8s-traefik.yaml" > "$M/.traefik" && mv "$M/.traefik" "$M/browser-k8s-traefik.yaml"
+	fi
+	[ "$INGRESS" != 1 ] || addon traefik-ingress.yaml
+	if [ "$GATEWAY" = 1 ]; then
+		addon gateway-api-crds.yaml
+		addon gateway.yaml
+	fi
+	[ "$METRICS" != 1 ] || addon metrics-server.yaml
+	[ "$STORAGE" != 1 ] || addon local-storage.yaml
+fi
 
 # Everything below runs in the background so the page's exec() returns.
 # Agents have no admin kubeconfig of their own: the page copies the first
@@ -164,7 +232,7 @@ setsid -f sh -c '
 		sleep 2
 	done
 	echo "[boot] node '"$NODE"' is Ready"
-	if [ '"$DEMO"' = 1 ]; then
+	if [ '"$FIRST"' = 1 ] && { [ '"$DEMO"' = 1 ] || [ '"$LB"' = 1 ]; }; then
 		WAITED=0
 		while [ "$(ready_nodes)" -lt '"$NODES"' ] && [ $WAITED -lt 600 ]; do
 			alive
@@ -172,9 +240,15 @@ setsid -f sh -c '
 			WAITED=$((WAITED + 2))
 		done
 		echo "[boot] $(ready_nodes) of '"$NODES"' nodes Ready"
+	fi
+	if [ '"$FIRST"' = 1 ] && [ '"$LB"' = 1 ]; then
+		echo "[boot] starting lb-controller (LoadBalancer Services)"
+		setsid -f lb-controller >>/var/log/lb-controller.log 2>&1 </dev/null
+	fi
+	if [ '"$DEMO"' = 1 ]; then
 		until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
 		echo "[boot] running web-demo"
-		WEB_REPLICAS='"$NODES"' web-demo 2>&1 | tee /var/log/web-demo.log
+		WEB_REPLICAS='"$NODES"' WEB_INGRESS='"$INGRESS"' WEB_GATEWAY='"$GATEWAY"' web-demo 2>&1 | tee /var/log/web-demo.log
 	fi
 	: > /run/k8s-ready
 	echo "[boot] ready"

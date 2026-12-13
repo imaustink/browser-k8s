@@ -6,6 +6,11 @@
 #
 #   k3s                  the k3s binary (linux/arm64)
 #   images/*.tar         offline container images k3s imports at start
+#   images/addons/NAME/  the images of an optional add-on (traefik, for
+#                        Ingress and the Gateway API; metrics; storage),
+#                        imported only when it is on
+#   addons/              the add-ons' manifests (build/guest/addons/), and
+#                        the Gateway API's CRDs (gateway-api-crds.yaml)
 #   bin/, manifests/,    the boot script, k8s-ready, web-demo and its
 #   profile.sh           manifest, the shell profile (build/guest/)
 #   bin/tapbridge        the guest side of the network between nodes
@@ -38,6 +43,22 @@ IMAGES=(
 	"docker.io/library/busybox:1.37"
 	${EXTRA_IMAGES:-}
 )
+# The add-ons' images (k8s-boot links them only when the add-on is on), at the
+# tags k3s's own manifests and k3s-images.txt name: Traefik for Ingress and the
+# Gateway API (build/guest/addons/traefik.yaml names its tag), metrics-server,
+# and local-path-provisioner (whose helper Pods run the base set's busybox,
+# build/guest/addons/local-storage.yaml). The load
+# balancer add-on needs none: it is a script (build/guest/lb-controller).
+ADDON_IMAGES=(
+	"traefik docker.io/rancher/mirrored-library-traefik:3.7.15"
+	"metrics docker.io/rancher/mirrored-metrics-server:v0.9.0"
+	"storage docker.io/rancher/local-path-provisioner:v0.0.37"
+)
+# The Gateway API's CRDs, standard channel. k3s ships them as a Helm chart
+# (gateway-api-crd), which needs klipper-helm; this is the same version as
+# plain YAML, checked against this hash.
+GATEWAY_API_VERSION=v1.6.3
+GATEWAY_API_SHA256=356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
 
 command -v "$CRANE" >/dev/null || { echo "crane not found: go install github.com/google/go-containerregistry/cmd/crane@latest (or set CRANE)" >&2; exit 1; }
 MKE2FS="$(command -v mke2fs || ls /opt/homebrew/opt/e2fsprogs/sbin/mke2fs /usr/local/opt/e2fsprogs/sbin/mke2fs 2>/dev/null | head -n 1 || true)"
@@ -48,7 +69,7 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum 
 cache="$root/build/.cache"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$cache" "$stage/images" "$stage/bin" "$stage/manifests" "$(dirname "$out")"
+mkdir -p "$cache" "$stage/images" "$stage/bin" "$stage/manifests" "$stage/addons" "$(dirname "$out")"
 
 # k3s, checked against the release's checksums.
 rel="https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION//+/%2B}"
@@ -65,21 +86,37 @@ install -m 755 "$k3s" "$stage/k3s"
 
 # Images, as docker-archive tarballs (compressed layers) with their tags (k3s imports them into
 # containerd's k8s.io namespace under these names).
-for ref in "${IMAGES[@]}"; do
-	name="$(echo "$ref" | sed 's#^docker.io/##; s#[/:]#_#g')"
+pull() { # ref dir
+	local name tar
+	name="$(echo "$1" | sed 's#^docker.io/##; s#[/:]#_#g')"
 	tar="$cache/$name.tar"
 	if [ ! -s "$tar" ]; then
-		echo "pulling $ref ($PLATFORM)"
-		"$CRANE" pull --platform "$PLATFORM" --format tarball "$ref" "$tar.tmp"
+		echo "pulling $1 ($PLATFORM)"
+		"$CRANE" pull --platform "$PLATFORM" --format tarball "$1" "$tar.tmp"
 		mv "$tar.tmp" "$tar"
 	fi
-	cp "$tar" "$stage/images/$name.tar"
-done
+	mkdir -p "$2"
+	cp "$tar" "$2/$name.tar"
+}
+for ref in "${IMAGES[@]}"; do pull "$ref" "$stage/images"; done
+for entry in "${ADDON_IMAGES[@]}"; do pull "${entry#* }" "$stage/images/addons/${entry%% *}"; done
+
+crds="$cache/gateway-api-$GATEWAY_API_VERSION-standard-install.yaml"
+if [ ! -s "$crds" ]; then
+	echo "fetching the Gateway API CRDs ($GATEWAY_API_VERSION)"
+	curl -fsSL -o "$crds.tmp" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml"
+	have="$(sha256 "$crds.tmp" | cut -d' ' -f1)"
+	[ "$have" = "$GATEWAY_API_SHA256" ] || { echo "Gateway API CRDs: checksum mismatch ($have, want $GATEWAY_API_SHA256)" >&2; exit 1; }
+	mv "$crds.tmp" "$crds"
+fi
+install -m 644 "$crds" "$stage/addons/gateway-api-crds.yaml"
 
 echo "building tapbridge (linux/arm64)"
 (cd "$root/build/tapbridge" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$stage/bin/tapbridge" .)
-install -m 755 "$root/build/guest/k8s-boot" "$root/build/guest/k8s-ready" "$root/build/guest/web-demo" "$stage/bin/"
-install -m 644 "$root/build/guest/web-demo.yaml" "$root/build/guest/web-demo.html" "$stage/manifests/"
+install -m 755 "$root/build/guest/k8s-boot" "$root/build/guest/k8s-ready" "$root/build/guest/web-demo" "$root/build/guest/lb-controller" "$stage/bin/"
+install -m 644 "$root/build/guest/web-demo.yaml" "$root/build/guest/web-demo.html" "$root/build/guest/addons/web-demo-ingress.yaml" "$root/build/guest/addons/web-demo-httproute.yaml" "$stage/manifests/"
+install -m 644 "$root/build/guest/addons/traefik.yaml" "$root/build/guest/addons/traefik-ingress.yaml" "$root/build/guest/addons/gateway.yaml" \
+	"$root/build/guest/addons/metrics-server.yaml" "$root/build/guest/addons/local-storage.yaml" "$stage/addons/"
 install -m 644 "$root/build/guest/profile.sh" "$stage/"
 echo "$K3S_VERSION" > "$stage/k3s-version"
 
@@ -89,4 +126,4 @@ kib="$(du -sk "$stage" | cut -f1)"
 size=$(( (kib * 108 / 100 + 16384) / 1024 ))
 rm -f "$out"
 "$MKE2FS" -q -t ext4 -L k8sdisk -O ^has_journal -m 0 -E root_owner=0:0 -d "$stage" "$out" "${size}M"
-echo "wrote $out ($(du -h "$out" | cut -f1), ${size} MiB): k3s $K3S_VERSION, ${#IMAGES[@]} images"
+echo "wrote $out ($(du -h "$out" | cut -f1), ${size} MiB): k3s $K3S_VERSION, ${#IMAGES[@]} images, ${#ADDON_IMAGES[@]} add-on images"

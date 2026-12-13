@@ -2,6 +2,7 @@
 //
 //   title: Scale the web Deployment
 //   nodes: cp:2:2048,w:2:1024        # optional: the launcher's format; default one node
+//   addons: [ingress, storage]       # optional: loadbalancer, ingress, gateway, metrics, storage
 //   namespace: default               # optional: the default for every check
 //   setup:
 //     manifests:                     # applied with kubectl apply, in order
@@ -33,8 +34,8 @@
 //   run: COMMAND, expect: {exitCode, contains, matches}   any shell command (default: exit 0)
 
 import { parse as parseYaml } from "yaml";
-import { parseNodes } from "../config";
-import type { NodeSpec } from "../config";
+import { ADDONS, NO_ADDONS, parseAddons, parseNodes } from "../config";
+import type { Addons, NodeSpec } from "../config";
 
 export type Check =
   | { kind: "exists"; resource: string }
@@ -61,6 +62,8 @@ export interface Exercise {
   title: string;
   description?: string;
   nodes: NodeSpec[] | null;
+  /** Optional components; Ingress and the Gateway API turn the load balancer on too. */
+  addons: Addons;
   /** Deploy browser-k8s's own nginx demo too (default false). */
   demo: boolean;
   setup: { manifests: Manifest[]; run: string[]; ready: CheckSpec[]; timeout: number };
@@ -180,6 +183,13 @@ export function parseExercise(text: string): Exercise {
     nodes = parseNodes(str(raw.nodes, "nodes"));
     if (!nodes) throw new ConfigError('nodes: use the launcher\'s format, like "cp:2:2048" or "cp:2:2048,w:2:1024"');
   }
+  let addons = NO_ADDONS;
+  if (raw.addons != null) {
+    const names = typeof raw.addons === "string" ? raw.addons.split(",") : list(raw.addons, "addons").map((a, i) => str(a, `addons[${i}]`));
+    const parsed = parseAddons(names);
+    if (parsed.unknown !== undefined) throw new ConfigError(`addons: unknown add-on "${parsed.unknown}" (use ${ADDONS.map((d) => d.name).join(", ")})`);
+    addons = parsed.addons;
+  }
   const setup = isObj(raw.setup) ? raw.setup : {};
   const manifests = list(setup.manifests, "setup.manifests").map((m, i): Manifest => {
     if (typeof m === "string") return m;
@@ -193,6 +203,7 @@ export function parseExercise(text: string): Exercise {
     title: optStr(raw.title, "title") ?? "Kubernetes exercise",
     description: optStr(raw.description, "description"),
     nodes,
+    addons,
     demo: raw.demo === true,
     setup: {
       manifests,

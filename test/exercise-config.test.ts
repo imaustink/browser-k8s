@@ -39,6 +39,16 @@ describe("parseExercise", () => {
     fails("nodes: three big ones", /nodes: use the launcher's format/);
   });
 
+  it("reads add-ons as a list or as text, none by default", () => {
+    const none = { loadBalancer: false, ingress: false, gateway: false, metrics: false, storage: false };
+    expect(parseExercise("checks: []").addons).toEqual(none);
+    expect(parseExercise("addons: [loadbalancer]").addons).toEqual({ ...none, loadBalancer: true });
+    expect(parseExercise("addons: ingress").addons).toEqual({ ...none, loadBalancer: true, ingress: true });
+    expect(parseExercise("addons: [storage, metrics]").addons).toEqual({ ...none, metrics: true, storage: true });
+    fails("addons: [traefik]", /addons: unknown add-on "traefik" \(use loadbalancer, ingress, gateway, metrics, storage\)/);
+    fails("addons: { lb: 1 }", /addons: expected a list/);
+  });
+
   it("takes manifests as text, as a URL, or as YAML structure", () => {
     const ex = parseExercise(`
 setup:

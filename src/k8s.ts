@@ -1,5 +1,5 @@
 import { createKernel, loadKernelModule, type Pty } from "unkernel";
-import type { Assets, NodeRole, NodeSpec } from "./config";
+import { formatAddons, type Addons, type Assets, type NodeRole, type NodeSpec } from "./config";
 import { FrameSwitch } from "./net/switch";
 
 /** A running guest: unkernel's kernel handle (a worker-backed kernel). */
@@ -88,6 +88,8 @@ export function planNodes(specs: NodeSpec[]): ClusterNode[] {
 export interface BootOptions {
   /** Deploy the nginx demo on the first node once the cluster is up (default true). */
   demo?: boolean;
+  /** Optional components (config.ts); none by default. */
+  addons?: Addons;
 }
 
 export async function bootCluster(specs: NodeSpec[], files: Assets, events: BootEvents, options: BootOptions = {}): Promise<Cluster> {
@@ -143,6 +145,7 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
           K8S_ETCD: servers.length > 1 ? "1" : "0",
           K8S_PORT: String(BRIDGE_PORT),
           ...(options.demo === false ? { K8S_DEMO: "0" } : {}),
+          ...(options.addons ? { K8S_ADDONS: formatAddons(options.addons) } : {}),
         };
         // exec() waits for the guest's terminal server, so this also waits for init.
         const boot = await guest.exec(

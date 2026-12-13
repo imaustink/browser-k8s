@@ -88,6 +88,8 @@ npm run test:cluster -- cp:2:2048,w:2:1024,w:2:1024   # several nodes in Node, j
 npm run test:browser -- http://localhost:8080/   # Chrome, Firefox, WebKit: the launcher, one node and
                                                  # three, kubectl, the preview, and the
                                                  # unsupported-browser message without JSPI
+npm run test:browser -- http://localhost:8080/ chromium addons,addons-single   # the add-ons: all of them on
+                                                                              # three nodes, then some on one
 npm run test:exercise  # the exercise component on another site: inline in Chrome, its own window in
                        # Firefox, inline everywhere on an isolated site (after npm run build)
 npm run test:mobile -- http://localhost:8080/   # phone sizes (Pixel in Chromium, iPhone in WebKit):
@@ -115,7 +117,9 @@ with two workers, or three control-plane nodes with a worker), or build your
 own: up to six nodes, each a control-plane node or a worker, with 2–8 CPUs and
 1–4 GiB of memory. The launcher shows the totals against your device and warns
 about shapes that work badly (more virtual CPUs than cores, two control-plane
-nodes). Then launch.
+nodes). The add-ons are off unless you check them (see "Add-ons" below):
+LoadBalancer Services, Ingress, the Gateway API, metrics and persistent
+volumes. Then launch.
 
 Every node is its own Linux VM (an unkernel instance with its own kernel,
 CPUs and memory) in the same tab. With one control-plane node, k3s keeps the
@@ -155,9 +159,60 @@ The panel under the terminal fetches a URL
 Service IP, or a NodePort on localhost; it opens on `http://localhost:30080/`.
 Run `web-demo` again any time to redeploy it.
 
+### Add-ons
+
+All are off by default, to keep boot fast and memory free. Check them in the
+launcher, or name them in the URL: `&addons=ingress,metrics,storage` (any of
+`loadbalancer`, `ingress`, `gateway`, `metrics`, `storage`). Their images are
+on the k8s disk with the rest, so they work offline. Their Pods (Traefik,
+metrics-server, local-path-provisioner) run on the first control-plane node,
+the only one that imports their images, which keeps the workers' memory free.
+
+- **LoadBalancer Services.** A `type: LoadBalancer` Service gets an external
+  IP instead of `<pending>`: the nodes' own addresses, 10.99.0.x, as k3s's
+  servicelb would give it. A small controller on the first control-plane
+  node ([lb-controller](build/guest/lb-controller)) plays the part a cloud's
+  controller or MetalLB plays: it writes the addresses into the Service's
+  status, and kube-proxy on every node forwards them to the Pods. So
+  `curl http://10.99.0.2:8080/` works from any node (and from the preview).
+  As with servicelb, two LoadBalancer Services can't share a port: the second
+  stays `<pending>` until the first is gone. Its log is
+  `/var/log/lb-controller.log`. (servicelb itself can't run here: its Pods
+  use hostPorts, which need an iptables match the guest kernel lacks.)
+- **Ingress** adds [Traefik](https://doc.traefik.io/traefik/providers/kubernetes-ingress/)
+  as the Ingress controller (the default IngressClass, `traefik`), in
+  `kube-system` behind a LoadBalancer Service, so it turns on LoadBalancer
+  Services too. Ingresses answer on port 80 (and 443, with Traefik's
+  self-signed certificate) of every node's address. The demo gets an Ingress
+  of its own: `curl http://10.99.0.1/`. For a host rule, send the header:
+  `curl -H 'Host: shop.example' http://10.99.0.1/`.
+- **Gateway API** installs its CRDs (v1.6, the standard channel) and makes
+  Traefik their controller too: the GatewayClass `traefik` and one Gateway,
+  `traefik-gateway` in `kube-system`, on port 80 of every node's address.
+  HTTPRoutes in any namespace attach to it with
+  `parentRefs: [{ name: traefik-gateway, namespace: kube-system }]`; the
+  demo gets one of its own. Like Ingress, it turns on LoadBalancer
+  Services. With both on, one Traefik serves both, so their rules compete:
+  an Ingress for any host and path (like the demo's) takes requests an
+  HTTPRoute with a host name was meant to get.
+- **Metrics** runs k3s's [metrics-server](https://github.com/kubernetes-sigs/metrics-server),
+  so `kubectl top nodes`, `kubectl top pods` and HorizontalPodAutoscalers
+  work (the first numbers take about a minute).
+- **Persistent volumes** runs k3s's
+  [local-path-provisioner](https://github.com/rancher/local-path-provisioner)
+  as the default StorageClass, `local-path`: a PersistentVolumeClaim
+  (ReadWriteOnce) becomes a directory under `/var/lib/rancher/k3s/storage`
+  on the node its first Pod lands on, and Pods using it later run there too.
+  Like the rest of the cluster it lives in the node's memory, so it lasts
+  until the tab reloads.
+
+"External" here means the nodes' network inside the tab: nothing outside the
+page can reach it.
+
 The cluster's shape lives in the URL, so a reload brings the same cluster back
 and a link shares it: `?nodes=cp:2:2048,w:2:1024` (each node `cp` or `w`,
-CPUs, MiB) fills in the launcher, and `&launch=1` skips it. "New cluster" in
+CPUs, MiB) fills in the launcher, `&addons=` the add-ons, and `&launch=1`
+skips it. "New cluster" in
 the top bar goes back to the launcher. `?mem=` and `?cpus=` still size a
 single node.
 
@@ -188,14 +243,18 @@ value, an HTTP answer, or any shell command). See
 ## What works / what doesn't
 
 Works: `kubectl apply/get/describe/delete/explain/edit`, namespaces, RBAC,
-ConfigMaps, Secrets, Services (ClusterIP and NodePort), Deployments,
-ReplicaSets, Jobs, DaemonSets, `scale`, `rollout`, CoreDNS, and `kubectl
+ConfigMaps, Secrets, Services (ClusterIP and NodePort; LoadBalancer, Ingress and
+the Gateway API with the add-ons), Deployments,
+ReplicaSets, Jobs, DaemonSets, StatefulSets and PersistentVolumeClaims (with
+the storage add-on), `scale`, `rollout`, CoreDNS, and `kubectl
 logs`/`exec` against the real kubelet. Standard `linux/arm64` images run
 unmodified.
 
-Doesn't: `kubectl port-forward` to your own machine, Ingress (traefik is not
-included), LoadBalancer Services, and persistent volumes (local-storage is
-disabled).
+Doesn't: `kubectl port-forward` to your own machine, `hostPort` (the guest
+kernel lacks the iptables multiport match the CNI needs for it),
+NetworkPolicy (accepted, but not enforced: k3s's policy controller needs
+ipset, which the guest kernel lacks), and ReadWriteMany volumes. LoadBalancer Services, Ingress, the Gateway API,
+`kubectl top` and persistent volumes need their add-ons (above).
 
 ## Limitations
 

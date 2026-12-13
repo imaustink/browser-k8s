@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkCluster, formatNodes, MAX_NODES, normalizeNode, orderNodes, parseNodes, type NodeSpec } from "../src/config";
+import {
+  checkCluster,
+  formatAddons,
+  formatNodes,
+  MAX_NODES,
+  NO_ADDONS,
+  normalizeNode,
+  orderNodes,
+  parseAddons,
+  parseNodes,
+  type NodeSpec,
+} from "../src/config";
 import { planNodes } from "../src/k8s";
 
 const cp = (cpus = 2, memoryMiB = 2048): NodeSpec => ({ role: "server", cpus, memoryMiB });
@@ -34,6 +45,32 @@ describe("parseNodes and formatNodes", () => {
 
   it("tolerates spaces around nodes", () => {
     expect(parseNodes(" cp:2:2048 , w:2:1024 ")).toEqual([cp(), w()]);
+  });
+});
+
+describe("parseAddons and formatAddons", () => {
+  const only = (a: Partial<typeof NO_ADDONS>) => ({ ...NO_ADDONS, ...a });
+
+  it("round-trips the URL format, and is empty for none", () => {
+    expect(formatAddons(NO_ADDONS)).toBe("");
+    expect(formatAddons(only({ loadBalancer: true }))).toBe("loadbalancer");
+    expect(parseAddons(["loadbalancer"]).addons).toEqual(only({ loadBalancer: true }));
+    expect(parseAddons([]).addons).toEqual(NO_ADDONS);
+    const all = only({ loadBalancer: true, ingress: true, gateway: true, metrics: true, storage: true });
+    expect(formatAddons(all)).toBe("loadbalancer,ingress,gateway,metrics,storage");
+    expect(parseAddons(formatAddons(all).split(",")).addons).toEqual(all);
+  });
+
+  it("turns the load balancer on with Ingress or the Gateway API, and nothing else does", () => {
+    expect(parseAddons(["ingress"]).addons).toEqual(only({ loadBalancer: true, ingress: true }));
+    expect(parseAddons(["gateway"]).addons).toEqual(only({ loadBalancer: true, gateway: true }));
+    expect(formatAddons(only({ ingress: true }))).toBe("loadbalancer,ingress");
+    expect(parseAddons(["metrics", "storage"]).addons).toEqual(only({ metrics: true, storage: true }));
+  });
+
+  it("ignores case, spaces and empty names, and reports the first unknown one", () => {
+    expect(parseAddons([" Ingress ", ""]).addons.ingress).toBe(true);
+    expect(parseAddons(["ingress", "metallb", "x"]).unknown).toBe("metallb");
   });
 });
 

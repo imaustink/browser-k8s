@@ -1,0 +1,33 @@
+# The Gateway API add-on: Traefik (traefik.yaml) as the controller of the
+# GatewayClass traefik, and one Gateway for the whole cluster on Traefik's web
+# entry point (port 80 of every node's address, through its LoadBalancer
+# Service). Routes in any namespace may attach to it:
+#
+#   parentRefs:
+#     - { name: traefik-gateway, namespace: kube-system }
+#
+# The CRDs are the Gateway API's standard channel (gateway-api-crds.yaml, on
+# the k8s disk), applied before this file; k3s retries this one until they
+# are established.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: traefik
+spec:
+  controllerName: traefik.io/gateway-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: traefik-gateway
+  namespace: kube-system
+spec:
+  gatewayClassName: traefik
+  listeners:
+    # Traefik matches a listener to its entry point by port: 8000 is "web".
+    - name: web
+      port: 8000
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: All

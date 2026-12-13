@@ -64,8 +64,8 @@ A small TypeScript + Vite app:
   cluster's nodes (role, CPUs, memory), then a terminal tab per node and the
   preview panel.
 - [src/config.ts](../src/config.ts) holds the asset URLs, the presets, the
-  launcher's choices and checks, and the URL form of a cluster
-  (`?nodes=cp:2:2048,w:2:1024`).
+  launcher's choices and checks, the add-ons, and the URL form of a cluster
+  (`?nodes=cp:2:2048,w:2:1024&addons=ingress,storage`).
 - [src/k8s.ts](../src/k8s.ts) boots one guest per node with
   [unkernel](https://github.com/pithings/unkernel)'s SDK, runs the boot
   script in each with its role, waits for the cluster, opens shells and runs
@@ -151,10 +151,31 @@ after the guest comes up:
    vanishes on reload, like everything else in the guest. (containerd's
    overlayfs snapshotter can't stack on the root's overlay anyway.)
 4. Links the image tarballs into `/var/lib/rancher/k3s/agent/images/`, which
-   k3s imports at start.
+   k3s imports at start: the base set, plus, on the first control-plane node,
+   an add-on's images when it is on (k3s reads and imports every tarball it
+   is given, so an unused one would still cost boot time, and the imported
+   copy lives in the node's memory). The add-ons' Pods are pinned to that
+   node.
 5. Starts k3s in the node's role. A control-plane node runs `k3s server`
    with traefik, servicelb, metrics-server, local-storage and the Gateway API
-   CRDs disabled (fewer images, less RAM); a worker runs `k3s agent`.
+   CRDs disabled (fewer images, less RAM); a worker runs `k3s agent`. The
+   page names the add-ons in `K8S_ADDONS`, and the first control-plane node
+   brings in their own copies of what they need. servicelb
+   stays off even with the load balancer add-on: its Pods use
+   hostPorts, and the CNI's portmap plugin needs the iptables multiport
+   match, which the guest kernel doesn't have. Instead, once every node is
+   Ready, the first control-plane node starts
+   [lb-controller](../build/guest/lb-controller), which watches Services and
+   gives each LoadBalancer Service the nodes' addresses (kube-proxy already
+   forwards a Service's LoadBalancer IPs). With Ingress or the Gateway API,
+   the first control-plane node first copies
+   [addons/traefik.yaml](../build/guest/addons/traefik.yaml) into k3s's
+   auto-deploy directory, with the providers they need, and the IngressClass
+   or the Gateway API's CRDs, GatewayClass and Gateway, and k3s's own
+   metrics-server and local-path-provisioner manifests, all in
+   [addons/](../build/guest/addons/): plain manifests, because k3s's own
+   Traefik and Gateway API CRDs are Helm charts installed by a Job whose image
+   (klipper-helm) is 71 MB and adds about a minute.
 6. Waits for the node to be Ready and drops `/run/k8s-ready`, or
    `/run/k8s-failed` if k3s exits. The first control-plane node first waits
    for every node, then runs `web-demo` (nginx with one Pod per node, and a
@@ -268,8 +289,13 @@ in [spike/unkernel/](../spike/unkernel/). In short:
 - The nodes' network is carried by the page, several hops per frame: fine for
   the cluster's own traffic, slow for bulk transfers.
 - No registry; only the baked-in images run.
-- No Ingress, LoadBalancer Services or persistent volumes (those components
-  are disabled to save memory).
+- Persistent volumes (an add-on) live in the node's memory like the rest of
+  the cluster, and are ReadWriteOnce only. No `hostPort` (the guest kernel
+  has no iptables multiport match), and NetworkPolicies are stored but not
+  enforced (k3s skips its policy controller: the kernel has no ipset).
+- LoadBalancer Services, Ingress, the Gateway API, metrics and persistent
+  volumes are add-ons, off unless the launcher (or `?addons=`, or an
+  exercise's `addons:`) turns them on.
 - The browser keeps every page of guest memory the guest has touched until
   the tab closes (there's no balloon).
 

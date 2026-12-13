@@ -38,6 +38,9 @@ With `npm run dev` it is at http://localhost:5173/examples/exercise.html.
 ```yaml
 title: Scale and expose a Deployment
 nodes: cp:2:2048                 # optional; the launcher's format, e.g. cp:2:2048,w:2:1024
+addons: [ingress, storage]       # optional; any of loadbalancer, ingress, gateway (both
+                                 # Traefik, which needs the load balancer, so they turn it
+                                 # on), metrics, storage. See the README.
 namespace: default               # optional; the default namespace for every check
 
 setup:

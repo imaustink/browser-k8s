@@ -16,7 +16,20 @@
 //   - multinode: launches the "control plane + 2 workers" preset, waits for
 //     all three nodes, checks `kubectl get nodes` in the terminal and a shell
 //     on a worker;
-//   - ha: the same with the "3 control planes + 1 worker" preset (etcd).
+//   - ha: the same with the "3 control planes + 1 worker" preset (etcd);
+//   - addons: the "control plane + 2 workers" preset with every add-on checked
+//     in the launcher (Ingress and the Gateway API each check and lock
+//     LoadBalancer Services): Traefik's LoadBalancer Service gets all three
+//     nodes' addresses; the demo answers through Traefik on a worker's
+//     address; the Gateway is programmed, and once the demo's Ingress is
+//     deleted, the demo's HTTPRoute and one of your own (by host name)
+//     answer; a LoadBalancer Service of your own answers on
+//     another worker, and a second one on the same port stays pending until
+//     the first is deleted; `kubectl top` shows every node and the demo's
+//     Pods; and a PersistentVolumeClaim keeps a file from one Pod to the next;
+//   - addons-single: one node from a URL with the Gateway API and persistent
+//     volumes only: the demo answers through the Gateway, a claim keeps its
+//     file, and there is no IngressClass, Ingress or metrics-server.
 //
 // Browsers: `npx playwright-core install chromium firefox webkit`, or set
 // CHROME to a Chrome binary to use it instead of Playwright's Chromium.
@@ -29,7 +42,7 @@ const launchers = { chromium, firefox, webkit };
 const T0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0).padStart(4)}s]`, ...a);
 
-async function open(engine, { removeJspi = false } = {}) {
+async function open(engine, { removeJspi = false, query = "" } = {}) {
   const browser = await launchers[engine].launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   if (removeJspi) {
@@ -46,7 +59,7 @@ async function open(engine, { removeJspi = false } = {}) {
     } catch {} // the sandboxed preview frame has no storage
   });
   page.on("pageerror", (e) => log(`${engine}: page error: ${e.message}`));
-  await page.goto(url);
+  await page.goto(query ? new URL(query, url).href : url);
   return { browser, page };
 }
 
@@ -128,6 +141,198 @@ async function launchPreset(engine, preset, count, other) {
   }
 }
 
+/** A shell command on the cluster's first node (as root, with the admin kubeconfig), through the page's handle on the cluster. */
+const clusterSh = (page) => (cmd) =>
+  page.evaluate(async (c) => {
+    const r = await window.k8s.nodes[0].guest.exec("sh", ["-c", c], { user: "root", env: { KUBECONFIG: "/etc/rancher/k3s/k3s.yaml" } });
+    return `${r.stdout}${r.stderr}`.trim();
+  }, cmd);
+
+const LB_IPS = "jsonpath={.status.loadBalancer.ingress[*].ip}";
+const DEMO = /id="node">(control-plane|worker)-\d+</;
+
+/** What the cluster looked like, for a failed add-on test. */
+async function dumpCluster(engine, name, sh) {
+  const state = await sh(
+    "kubectl get pods,svc,ingress,pvc,pv -A -o wide; kubectl get gateway,httproute -A 2>&1; kubectl get events -A --sort-by=.lastTimestamp | tail -n 25; grep -iE 'deploy|manifest' /var/log/k3s.log | tail -n 15; kubectl -n kube-system logs deploy/traefik --tail 20 2>&1",
+  ).catch((err) => `(no cluster state: ${err.message})`);
+  log(`${engine}: ${name}: the cluster when it failed:\n${state}`);
+}
+
+/**
+ * A claim on the default StorageClass keeps its data from one Pod to the
+ * next: a Pod writes a file to it and goes away, another (on the same node:
+ * the volume is a directory there) reads it back. onNode: where the first
+ * Pod (so the volume) goes.
+ */
+async function checkStorage(engine, name, sh, onNode) {
+  const sc = await sh("kubectl get storageclass -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}'");
+  if (!/^local-path=true$/m.test(sc)) throw new Error(`local-path should be the default StorageClass, got: ${sc}`);
+  const pod = (podName, cmd) => `apiVersion: v1
+kind: Pod
+metadata: { name: ${podName} }
+spec:
+  restartPolicy: Never${onNode ? `\n  nodeSelector: { kubernetes.io/hostname: ${onNode} }` : ""}
+  containers:
+    - name: c
+      image: docker.io/library/busybox:1.37
+      command: [sh, -c, '${cmd}']
+      volumeMounts: [{ name: data, mountPath: /data }]
+  volumes: [{ name: data, persistentVolumeClaim: { claimName: notes } }]`;
+  await sh(`kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: notes }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 64Mi } }
+---
+${pod("writer", "echo kept-across-pods > /data/note && sync")}
+EOF`);
+  await until("the claim's writer to finish", async () => (await sh("kubectl get pod writer -o jsonpath={.status.phase}")) === "Succeeded", 240);
+  const pv = await sh("kubectl get pvc notes -o jsonpath={.spec.volumeName}");
+  const node = await sh(`kubectl get pv ${pv} -o 'jsonpath={.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}'`);
+  if (!pv || !node || (onNode && node !== onNode)) throw new Error(`the claim should be bound to a volume on ${onNode ?? "a node"} (volume "${pv}", node "${node}")`);
+  await sh(`kubectl delete pod writer --wait; kubectl apply -f - <<'EOF'
+${pod("reader", "cat /data/note")}
+EOF`);
+  await until("the claim's reader to finish", async () => (await sh("kubectl get pod reader -o jsonpath={.status.phase}")) === "Succeeded", 180);
+  const note = await sh("kubectl logs reader");
+  if (note !== "kept-across-pods") throw new Error(`the second Pod should read what the first wrote, got "${note}"`);
+  log(`${engine}: ${name}: a PersistentVolumeClaim (${pv}, on ${node}) keeps a file from one Pod to the next`);
+}
+
+/** The Gateway is programmed with the nodes' addresses, and the demo's HTTPRoute is accepted. */
+async function checkGateway(engine, name, sh, count) {
+  let addrs = "";
+  await until(
+    "the Gateway to be programmed",
+    async () =>
+      (await sh("kubectl -n kube-system get gateway traefik-gateway -o 'jsonpath={.status.conditions[?(@.type==\"Programmed\")].status}'")) === "True" &&
+      (addrs = await sh("kubectl -n kube-system get gateway traefik-gateway -o 'jsonpath={.status.addresses[*].value}'")).split(" ").length === count,
+    300,
+  );
+  await until(
+    "the demo's HTTPRoute to be accepted",
+    async () => (await sh("kubectl get httproute web -o 'jsonpath={.status.parents[0].conditions[?(@.type==\"Accepted\")].status}'")) === "True",
+    120,
+  );
+  log(`${engine}: ${name}: the Gateway is programmed (addresses ${addrs}) and the demo's HTTPRoute accepted`);
+}
+
+async function addons(engine) {
+  const { browser, page } = await open(engine);
+  const sh = clusterSh(page);
+  try {
+    await page.waitForSelector("#launcher:not([hidden])", { timeout: 30000 });
+    await page.click('button.preset[data-preset="workers"]');
+    await page.check("#addon-ingress");
+    if (!(await page.isChecked("#addon-loadbalancer")) || !(await page.isDisabled("#addon-loadbalancer"))) {
+      throw new Error("Ingress should check and lock LoadBalancer Services");
+    }
+    await page.uncheck("#addon-ingress");
+    await page.check("#addon-gateway");
+    if (!(await page.isChecked("#addon-loadbalancer")) || !(await page.isDisabled("#addon-loadbalancer"))) {
+      throw new Error("the Gateway API should check and lock LoadBalancer Services");
+    }
+    for (const a of ["ingress", "metrics", "storage"]) await page.check(`#addon-${a}`);
+    if (!/[?&]addons=loadbalancer,ingress,gateway,metrics,storage\b/.test(page.url())) throw new Error(`the URL should carry the add-ons: ${page.url()}`);
+    await page.click("#launch");
+    await until("all nodes ready", async () => /^ready · 3 nodes/.test((await page.textContent("#status")) ?? ""), 900);
+    log(`${engine}: addons: 3 nodes ready`);
+
+    // Ingress (Traefik) and the load balancer.
+    let traefik = "";
+    await until("Traefik's external IPs", async () => (traefik = await sh(`kubectl -n kube-system get svc traefik -o '${LB_IPS}'`)).split(" ").length === 3, 300);
+    log(`${engine}: addons: traefik's EXTERNAL-IP: ${traefik}`);
+    await until("the demo on worker-1's address, port 80", async () => DEMO.test(await sh("curl -s -m 5 http://10.99.0.2/")), 180);
+    let ingress = "";
+    await until("the Ingress's address", async () => (ingress = await sh(`kubectl get ingress web -o '${LB_IPS}'`)).includes("10.99.0."), 120);
+    log(`${engine}: addons: the demo answers through Traefik (the Ingress's ADDRESS: ${ingress})`);
+
+    // The Gateway API: the demo's HTTPRoute, and one of our own to a backend
+    // only it reaches, by host name. One Traefik serves both APIs, and the
+    // demo's Ingress (any host, any path) would take hello.example's requests
+    // too, so it goes first; the demo then answers through its HTTPRoute.
+    await checkGateway(engine, "addons", sh, 3);
+    await sh("kubectl delete ingress web");
+    await until("the demo through the Gateway on worker-2's address", async () => DEMO.test(await sh("curl -s -m 5 http://10.99.0.3/")), 120);
+    await sh(`kubectl create deployment hello --image=docker.io/library/busybox:1.37 -- sh -c 'mkdir -p /www && echo hello-from-the-gateway > /www/index.html && exec httpd -f -p 8080 -h /www'
+kubectl expose deployment hello --port 80 --target-port 8080
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: hello }
+spec:
+  parentRefs: [{ name: traefik-gateway, namespace: kube-system }]
+  hostnames: [hello.example]
+  rules: [{ backendRefs: [{ name: hello, port: 80 }] }]
+EOF`);
+    await until(
+      "hello.example through the Gateway on worker-2's address",
+      async () => (await sh("curl -s -m 5 -H 'Host: hello.example' http://10.99.0.3/")) === "hello-from-the-gateway",
+      180,
+    );
+    log(`${engine}: addons: without the Ingress, the demo's HTTPRoute and one of its own (Host: hello.example) answer on worker-2's address`);
+
+    // The load balancer: a Service of our own, and the port rule.
+    await sh("kubectl expose deployment web --name web-lb --type LoadBalancer --port 8080 --target-port 80");
+    await until("web-lb's external IPs", async () => (await sh(`kubectl get svc web-lb -o '${LB_IPS}'`)).split(" ").length === 3, 180);
+    await until("web-lb on worker-2's address", async () => DEMO.test(await sh("curl -s -m 5 http://10.99.0.3:8080/")), 120);
+    log(`${engine}: addons: a LoadBalancer Service of its own answers on worker-2's address`);
+    await sh("kubectl expose deployment web --name web-lb2 --type LoadBalancer --port 8080 --target-port 80");
+    await until("lb-controller to see web-lb2", async () => /web-lb2: pending/.test(await sh("cat /var/log/lb-controller.log")), 60);
+    if (await sh(`kubectl get svc web-lb2 -o '${LB_IPS}'`)) throw new Error("web-lb2 should wait: web-lb has port 8080");
+    await sh("kubectl delete svc web-lb");
+    await until("web-lb2 takes port 8080", async () => (await sh(`kubectl get svc web-lb2 -o '${LB_IPS}'`)).split(" ").length === 3, 60);
+    log(`${engine}: addons: a second Service on the same port waits for the first, then takes it`);
+
+    // Metrics: kubectl top, for every node and for Pods.
+    let top = "";
+    await until("kubectl top nodes for all 3 nodes", async () => (top = await sh("kubectl top nodes --no-headers 2>/dev/null")).split("\n").filter((l) => /\d+m\s/.test(l)).length === 3, 300);
+    await until("kubectl top pods", async () => /^web-\S+\s+\d+m\s+\d+Mi/m.test(await sh("kubectl top pods --no-headers 2>/dev/null")), 180);
+    log(`${engine}: addons: kubectl top nodes:\n${top}`);
+
+    // Persistent volumes, on a worker: the provisioner runs on the control
+    // plane, the helper Pod that makes the directory on the worker.
+    await checkStorage(engine, "addons", sh, "worker-1");
+    if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
+  } catch (e) {
+    if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT.replace(/\.png$/, "-fail.png") });
+    await dumpCluster(engine, "addons", sh);
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * One node with only some add-ons, from the URL: the Gateway API without
+ * Ingress, and persistent volumes without metrics. Checks that what is off
+ * stays off.
+ */
+async function addonsSingle(engine) {
+  const { browser, page } = await open(engine, { query: "?nodes=cp:4:2048&addons=gateway,storage&launch=1" });
+  const sh = clusterSh(page);
+  const name = "addons-single";
+  try {
+    await until("the node ready", async () => /^ready/.test((await page.textContent("#status")) ?? ""), 600);
+    await checkGateway(engine, name, sh, 1);
+    await until("the demo through the Gateway on the node's address", async () => DEMO.test(await sh("curl -s -m 5 http://10.99.0.1/")), 180);
+    log(`${engine}: ${name}: the demo answers through the Gateway's HTTPRoute`);
+    const off = await sh("kubectl get ingressclass -o name; kubectl get ingress -A -o name; kubectl -n kube-system get deploy -o name");
+    if (/ingressclass|ingress\.networking|metrics-server/.test(off)) throw new Error(`Ingress and metrics are off; found:\n${off}`);
+    if (!/deployment\.apps\/local-path-provisioner/.test(off)) throw new Error(`local-path-provisioner should run; found:\n${off}`);
+    log(`${engine}: ${name}: no IngressClass, Ingress or metrics-server`);
+    await checkStorage(engine, name, sh);
+  } catch (e) {
+    await dumpCluster(engine, name, sh);
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function refuses(engine) {
   const { browser, page } = await open(engine, { removeJspi: true });
   try {
@@ -144,12 +349,13 @@ async function refuses(engine) {
 
 let failed = 0;
 for (const engine of engines) {
-  for (const test of [refuses, boots, multinode, ha].filter((t) => only.includes(t.name))) {
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle };
+  for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);
     } catch (e) {
       failed++;
-      log(`${engine}: ${test.name} FAILED: ${e.message}`);
+      log(`${engine}: ${name} FAILED: ${e.message}`);
     }
   }
 }

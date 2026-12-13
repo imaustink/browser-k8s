@@ -1,0 +1,17 @@
+# With the Ingress add-on, the demo is also reachable through Traefik: any
+# path on port 80 of any node's address (http://10.99.0.1/).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  number: 80
