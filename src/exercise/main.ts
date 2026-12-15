@@ -417,7 +417,7 @@ async function main(): Promise<void> {
           if (pane) terminals.update(pane, node);
         },
       },
-      { demo: ex.demo },
+      { demo: ex.demo, addons: ex.addons },
     );
   } catch (e) {
     return fail(steps.has("boot") && steps.get("boot")!.el.dataset.state === "active" ? "boot" : "download", e instanceof Error ? e.message : String(e));

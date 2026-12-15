@@ -312,6 +312,48 @@ button.preset.active {
   background: #13203a;
 }
 
+.addons {
+  display: grid;
+  gap: 8px;
+}
+
+label.addon {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+label.addon input {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+label.addon > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+label.addon strong {
+  font-size: 13px;
+  color: #e6ecf5;
+}
+
+label.addon > span > span {
+  opacity: 0.75;
+  line-height: 1.45;
+}
+
+label.addon:has(input:disabled) {
+  cursor: default;
+}
+
 .node-table {
   width: 100%;
   border-collapse: collapse;

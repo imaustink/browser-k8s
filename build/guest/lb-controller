@@ -1,0 +1,60 @@
+#!/bin/sh
+# browser-k8s's load balancer (the load balancer add-on, K8S_ADDONS=loadbalancer): the part a
+# cloud's controller (or MetalLB) plays. It gives every LoadBalancer Service an
+# external IP: all the nodes' addresses on the cluster network, as k3s's
+# servicelb would. kube-proxy on every node already forwards a Service's
+# LoadBalancer IPs to its Pods, so nothing else is needed.
+#
+# servicelb itself can't run here: its svclb Pods use hostPorts, and the CNI's
+# portmap plugin needs the iptables multiport match, which the guest kernel
+# doesn't have.
+#
+# As with servicelb, a port belongs to the first Service (oldest) that asks
+# for it: a later LoadBalancer Service wanting the same protocol and port
+# stays <pending> until the first one goes away.
+#
+# k8s-boot starts this on the first control-plane node once every node is
+# Ready. It reacts to Service changes (a watch, no polling); a dropped watch
+# is reopened.
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+SERVICES='{range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace}{" "}{.metadata.name}{" "}{range .spec.ports[*]}{.protocol}/{.port},{end}{" "}{.status.loadBalancer.ingress[*].ip}{"\n"}{end}'
+ADDRESSES='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}'
+
+reconcile() {
+	ips=$(kubectl get nodes -o "jsonpath=$ADDRESSES" | sort -t . -k 4 -n | tr '\n' ' ' | sed 's/ *$//')
+	[ -n "$ips" ] || return 0
+	ingress=$(printf '%s' "$ips" | sed 's/\([^ ]*\)/{"ip":"\1"}/g; s/ /,/g')
+	taken=","
+	kubectl get svc -A --sort-by=.metadata.creationTimestamp -o "jsonpath=$SERVICES" |
+		while read -r ns name ports current; do
+			[ -n "$name" ] || continue
+			clash=""
+			for p in $(echo "$ports" | tr ',' ' '); do
+				case "$taken" in *",$p,"*) clash=$p ;; esac
+			done
+			if [ -n "$clash" ]; then
+				# Wait for the port, like servicelb: no external IP.
+				if [ -n "$current" ]; then
+					echo "[lb] $ns/$name: $clash is taken; removing its external IP"
+					kubectl -n "$ns" patch svc "$name" --subresource=status --type=merge -p '{"status":{"loadBalancer":{}}}' >/dev/null
+				else
+					echo "[lb] $ns/$name: pending, $clash is taken"
+				fi
+				continue
+			fi
+			taken="$taken$ports"
+			[ "$current" != "$ips" ] || continue
+			echo "[lb] $ns/$name: external IP $ips"
+			kubectl -n "$ns" patch svc "$name" --subresource=status --type=merge \
+				-p "{\"status\":{\"loadBalancer\":{\"ingress\":[$ingress]}}}" >/dev/null
+		done
+}
+
+echo "[lb] watching LoadBalancer Services"
+while :; do
+	# Every change to a Service (including the controller's own patches, which
+	# then find nothing left to do) runs a full pass: there are only a few.
+	kubectl get svc -A --watch -o name 2>/dev/null | while read -r _; do reconcile; done
+	echo "[lb] the watch ended; reopening it"
+	sleep 2
+done

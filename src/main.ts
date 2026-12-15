@@ -1,7 +1,12 @@
 
 import "./style.css";
 import {
+  ADDONS,
   assets,
+  formatAddons,
+  normalizeAddons,
+  type AddonKey,
+  type Addons,
   checkCluster,
   CPU_CHOICES,
   fmtMiB,
@@ -47,10 +52,11 @@ function showUnsupported(title: string, detail: string, problems: string[]): voi
 
 const ROLE_LABEL: Record<NodeRole, string> = { server: "Control plane", agent: "Worker" };
 
-function urlFor(nodes: NodeSpec[], launch: boolean): string {
+function urlFor(nodes: NodeSpec[], addons: Addons, launch: boolean): string {
   // Built by hand so the node list stays readable (cp:2:2048, not cp%3A2%3A2048).
   const url = new URL(window.location.href);
-  url.search = `?nodes=${formatNodes(nodes)}${launch ? "&launch=1" : ""}`;
+  const extra = formatAddons(addons);
+  url.search = `?nodes=${formatNodes(nodes)}${extra ? `&addons=${extra}` : ""}${launch ? "&launch=1" : ""}`;
   return url.href;
 }
 
@@ -62,8 +68,33 @@ function option(value: number | string, label: string, selected: boolean): HTMLO
   return o;
 }
 
-function showLauncher(start: NodeSpec[]): Promise<NodeSpec[]> {
+function showLauncher(start: NodeSpec[], startAddons: Addons): Promise<{ nodes: NodeSpec[]; addons: Addons }> {
   let nodes = orderNodes(start);
+  let addons = normalizeAddons(startAddons);
+  const boxes = new Map<AddonKey, HTMLInputElement>();
+  const addonList = $<HTMLDivElement>("addons");
+  addonList.replaceChildren(
+    ...ADDONS.map((def) => {
+      const label = document.createElement("label");
+      label.className = "addon";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = `addon-${def.name}`;
+      box.addEventListener("change", () => {
+        addons = { ...addons, [def.key]: box.checked };
+        render();
+      });
+      boxes.set(def.key, box);
+      const text = document.createElement("span");
+      const title = document.createElement("strong");
+      title.textContent = def.title;
+      const detail = document.createElement("span");
+      detail.textContent = def.detail;
+      text.append(title, detail);
+      label.append(box, text);
+      return label;
+    }),
+  );
   const launcher = $<HTMLElement>("launcher");
   const list = $<HTMLTableSectionElement>("node-list");
   const presets = $<HTMLDivElement>("presets");
@@ -168,12 +199,17 @@ function showLauncher(start: NodeSpec[]): Promise<NodeSpec[]> {
     );
     launchBtn.disabled = check.errors.length > 0;
     addServer.disabled = addAgent.disabled = nodes.length >= MAX_NODES;
-    share.href = urlFor(nodes, false);
+    // Traefik (Ingress, Gateway API) runs behind a LoadBalancer Service:
+    // checking either checks (and locks) the load balancer.
+    addons = normalizeAddons(addons);
+    for (const [key, box] of boxes) box.checked = addons[key];
+    boxes.get("loadBalancer")!.disabled = addons.ingress || addons.gateway;
+    share.href = urlFor(nodes, addons, false);
     for (const b of presets.querySelectorAll<HTMLButtonElement>(".preset")) {
       const preset = PRESETS.find((p) => p.id === b.dataset.preset);
       b.classList.toggle("active", !!preset && formatNodes(preset.nodes()) === formatNodes(nodes));
     }
-    history.replaceState(null, "", urlFor(nodes, false));
+    history.replaceState(null, "", urlFor(nodes, addons, false));
   };
 
   addServer.addEventListener("click", () => {
@@ -191,7 +227,7 @@ function showLauncher(start: NodeSpec[]): Promise<NodeSpec[]> {
   return new Promise((resolve) => {
     launchBtn.addEventListener("click", () => {
       launcher.hidden = true;
-      resolve(nodes);
+      resolve({ nodes, addons });
     });
   });
 }
@@ -350,11 +386,11 @@ async function main(): Promise<void> {
   }
 
   const initial = initialCluster();
-  const specs = initial.launch ? initial.nodes : await showLauncher(initial.nodes);
+  const { nodes: specs, addons } = initial.launch ? initial : await showLauncher(initial.nodes, initial.addons);
   // A reload (or a shared link) brings back the same cluster; "New cluster" goes back to the launcher.
-  history.replaceState(null, "", urlFor(specs, true));
+  history.replaceState(null, "", urlFor(specs, addons, true));
   const newCluster = $<HTMLAnchorElement>("new-cluster");
-  newCluster.href = urlFor(specs, false);
+  newCluster.href = urlFor(specs, addons, false);
   newCluster.hidden = false;
 
   $<HTMLDivElement>("workspace").hidden = false;
@@ -372,14 +408,19 @@ async function main(): Promise<void> {
   );
 
   try {
-    cluster = await bootCluster(specs, assets(), {
-      onStatus: setStatus,
-      onNode: (node) => {
-        const pane = terminals.panes.find((p) => p.node.name === node.name);
-        if (pane) terminals.update(pane, node);
-        if (cluster) setStatus(clusterStatus(cluster));
+    cluster = await bootCluster(
+      specs,
+      assets(),
+      {
+        onStatus: setStatus,
+        onNode: (node) => {
+          const pane = terminals.panes.find((p) => p.node.name === node.name);
+          if (pane) terminals.update(pane, node);
+          if (cluster) setStatus(clusterStatus(cluster));
+        },
       },
-    });
+      { addons },
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     setStatus("error");

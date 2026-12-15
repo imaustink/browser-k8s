@@ -1,0 +1,10 @@
+# The Ingress add-on's IngressClass, the cluster's default: Ingresses with no
+# class go to Traefik (traefik.yaml).
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: traefik
+  annotations:
+    ingressclass.kubernetes.io/is-default-class: "true"
+spec:
+  controller: traefik.io/ingress-controller

@@ -59,6 +59,8 @@ jobs:
           - { name: "app, Firefox, three nodes", browsers: firefox, serve: true, run: "npm run test:browser -- http://localhost:8080/ firefox multinode" }
           - { name: "app, WebKit, one node", browsers: webkit, serve: true, run: "npm run test:browser -- http://localhost:8080/ webkit refuses,boots" }
           - { name: "app, WebKit, three nodes", browsers: webkit, serve: true, run: "npm run test:browser -- http://localhost:8080/ webkit multinode" }
+          - { name: "app, Chromium, every add-on on three nodes", browsers: chromium, serve: true, run: "npm run test:browser -- http://localhost:8080/ chromium addons" }
+          - { name: "app, Chromium, Gateway API and storage on one node", browsers: chromium, serve: true, run: "npm run test:browser -- http://localhost:8080/ chromium addons-single" }
           # The exercise component, on another site (it serves itself).
           - { name: "exercise, Chromium inline, lab first", browsers: chromium, run: "npm run test:exercise -- chromium" }
           - { name: "exercise, Chromium inline, worker first", browsers: chromium, run: "ORDER=worker-first npm run test:exercise -- chromium" }

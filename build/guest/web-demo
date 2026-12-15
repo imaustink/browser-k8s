@@ -3,7 +3,10 @@
 # no network) with a NodePort Service on 30080, wait for it, and show where it
 # landed. Re-runnable: kubectl apply is idempotent. WEB_REPLICAS (default 1):
 # how many nginx Pods; k8s-boot passes the number of nodes, so the scheduler
-# spreads them over the nodes.
+# spreads them over the nodes. WEB_INGRESS=1 (the Ingress add-on): also an
+# Ingress, so Traefik serves the demo on port 80 of every node's address.
+# WEB_GATEWAY=1 (the Gateway API add-on): the same through an HTTPRoute on the
+# cluster's Gateway.
 set -e
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 MANIFEST=/etc/kubernetes/demo/web-demo.yaml
@@ -14,6 +17,11 @@ echo "[web-demo] applying $MANIFEST"
 kubectl create configmap web-demo-page --from-file=index.html="$PAGE" --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f "$MANIFEST"
 [ "${WEB_REPLICAS:-1}" = 1 ] || kubectl scale deployment/web --replicas="$WEB_REPLICAS"
+[ "${WEB_INGRESS:-0}" != 1 ] || kubectl apply -f /etc/kubernetes/demo/web-demo-ingress.yaml
+if [ "${WEB_GATEWAY:-0}" = 1 ]; then
+	# The HTTPRoute kind exists once k3s has applied the Gateway API's CRDs.
+	until kubectl apply -f /etc/kubernetes/demo/web-demo-httproute.yaml 2>/dev/null; do sleep 2; done
+fi
 echo "[web-demo] waiting for the deployment to become available"
 if kubectl rollout status deployment/web --timeout=180s >/dev/null; then
 	echo "[web-demo] deployment is available"
@@ -25,3 +33,7 @@ kubectl get pods -l app=web -o wide
 POD_IP=$(kubectl get pod -l app=web -o 'jsonpath={.items[0].status.podIP}' 2>/dev/null || true)
 echo "[web-demo] try: curl http://localhost:30080/   (the Service's NodePort)"
 [ -z "$POD_IP" ] || echo "[web-demo]  or: curl http://$POD_IP/   (the Pod itself)"
+if [ "${WEB_INGRESS:-0}" = 1 ] || [ "${WEB_GATEWAY:-0}" = 1 ]; then
+	NODE_IP=$(kubectl get node "$(hostname)" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)
+	[ -z "$NODE_IP" ] || echo "[web-demo]  or: curl http://$NODE_IP/   (through Traefik)"
+fi

@@ -47,6 +47,93 @@ export interface NodeSpec {
 }
 
 export const MAX_NODES = 6;
+
+/**
+ * Optional cluster components, off by default.
+ *
+ * - loadBalancer: a small controller on the first node
+ *   (build/guest/lb-controller) gives LoadBalancer Services an external IP:
+ *   the nodes' addresses.
+ * - ingress: Traefik as the Ingress controller.
+ * - gateway: the Gateway API (its CRDs) with Traefik as the Gateway controller.
+ *   Traefik sits behind a LoadBalancer Service, so ingress and gateway turn
+ *   loadBalancer on too.
+ * - metrics: metrics-server (`kubectl top`, HorizontalPodAutoscalers).
+ * - storage: local-path-provisioner, the default StorageClass: a
+ *   PersistentVolumeClaim gets a directory on the node its Pod runs on.
+ */
+export interface Addons {
+  loadBalancer: boolean;
+  ingress: boolean;
+  gateway: boolean;
+  metrics: boolean;
+  storage: boolean;
+}
+
+export type AddonKey = keyof Addons;
+
+export const NO_ADDONS: Addons = { loadBalancer: false, ingress: false, gateway: false, metrics: false, storage: false };
+
+/** Each add-on: its name in `?addons=` and an exercise's `addons:`, and the launcher's wording. In URL order. */
+export const ADDONS: { key: AddonKey; name: string; title: string; detail: string }[] = [
+  {
+    key: "loadBalancer",
+    name: "loadbalancer",
+    title: "LoadBalancer Services",
+    detail: "Each LoadBalancer Service gets an external IP: the nodes' own addresses, as with k3s's servicelb.",
+  },
+  {
+    key: "ingress",
+    name: "ingress",
+    title: "Ingress",
+    detail: "Traefik as the Ingress controller, on port 80 of every node. Needs LoadBalancer Services.",
+  },
+  {
+    key: "gateway",
+    name: "gateway",
+    title: "Gateway API",
+    detail: "The Gateway API, with Traefik as its controller and a Gateway on port 80 of every node. Needs LoadBalancer Services.",
+  },
+  {
+    key: "metrics",
+    name: "metrics",
+    title: "Metrics",
+    detail: "metrics-server, for kubectl top and HorizontalPodAutoscalers.",
+  },
+  {
+    key: "storage",
+    name: "storage",
+    title: "Persistent volumes",
+    detail: "local-path-provisioner as the default StorageClass: each claim is a directory on its node, in memory.",
+  },
+];
+
+/** Ingress and the Gateway API need a load balancer in front of Traefik. */
+export function normalizeAddons(a: Addons): Addons {
+  return { ...a, loadBalancer: a.loadBalancer || a.ingress || a.gateway };
+}
+
+/** `loadbalancer,ingress`; empty for none. */
+export function formatAddons(a: Addons): string {
+  const n = normalizeAddons(a);
+  return ADDONS.filter((d) => n[d.key])
+    .map((d) => d.name)
+    .join(",");
+}
+
+/** The add-ons named in `names`, or the first unknown name. */
+export function parseAddons(names: string[]): { addons: Addons; unknown?: string } {
+  const addons = { ...NO_ADDONS };
+  for (const raw of names) {
+    const name = raw.trim().toLowerCase();
+    if (!name) continue;
+    const def = ADDONS.find((d) => d.name === name);
+    if (!def) return { addons: normalizeAddons(addons), unknown: raw.trim() };
+    addons[def.key] = true;
+  }
+  return { addons: normalizeAddons(addons) };
+}
+
 export const CPU_CHOICES = [2, 3, 4, 6, 8];
 /** The bundled (lowered) kernel addresses at most 4 GiB; a control-plane node needs more than a worker. */
 export const MEMORY_CHOICES: Record<NodeRole, number[]> = {
@@ -144,18 +231,21 @@ function int(value: string | null | undefined): number | undefined {
 /**
  * The cluster the launcher starts with, from the URL: `?nodes=` (as
  * formatNodes writes it), or a single node sized by `?mem=` (MiB) and
- * `?cpus=`, or VITE_MEMORY_MB. `?launch=1` skips the launcher.
+ * `?cpus=`, or VITE_MEMORY_MB; `?addons=` (as formatAddons writes it; unknown
+ * names are ignored). `?launch=1` skips the launcher.
  */
-export function initialCluster(): { nodes: NodeSpec[]; launch: boolean } {
+export function initialCluster(): { nodes: NodeSpec[]; addons: Addons; launch: boolean } {
   const params = new URLSearchParams(window.location.search);
   const launch = params.get("launch") === "1";
+  const addons = parseAddons((params.get("addons") ?? "").split(",").filter((n) => !parseAddons([n]).unknown)).addons;
   const fromUrl = parseNodes(params.get("nodes") ?? "");
-  if (fromUrl) return { nodes: fromUrl, launch };
+  if (fromUrl) return { nodes: fromUrl, addons, launch };
   const single = PRESETS[0].nodes()[0];
   const mem = int(params.get("mem")) ?? int(import.meta.env.VITE_MEMORY_MB);
   const cpus = int(params.get("cpus"));
   return {
     nodes: [normalizeNode({ role: "server", cpus: cpus ?? single.cpus, memoryMiB: mem ?? single.memoryMiB })],
+    addons,
     launch,
   };
 }
