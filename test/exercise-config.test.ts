@@ -20,6 +20,13 @@ describe("parseExercise", () => {
     });
   });
 
+  it("reads image files: URLs, or URLs with the nodes that get them", () => {
+    const ex = parseExercise("images:\n  - images.tar\n  - url: big.tar\n    nodes: [worker-1, worker-2]\n  - url: other.tar\n    nodes: worker-1\n");
+    expect(ex.images).toEqual([{ url: "images.tar" }, { url: "big.tar", nodes: ["worker-1", "worker-2"] }, { url: "other.tar", nodes: ["worker-1"] }]);
+    expect(parseExercise("title: x\n").images).toEqual([]);
+    fails("images:\n  - { nodes: [worker-1] }\n", /images\[0\]: expected a URL/);
+  });
+
   it("parses the example exercise", () => {
     const ex = parseExercise(readFileSync(new URL("../public/examples/scale-web.yaml", import.meta.url), "utf8"));
     expect(ex.title).toBe("Scale and expose a Deployment");

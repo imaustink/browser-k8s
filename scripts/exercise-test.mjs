@@ -15,8 +15,14 @@
 //   of them).
 //
 // It starts its own servers on ports 8150-8153.
+//
+// IMAGES=path/to/images.tar (browser-k8s images pack redis:7.4-alpine): the
+// exercise also lists that file, served by the training site (another origin
+// than the lab, with CORS and Range requests), and its setup runs a redis Pod
+// from it, which must be Ready before the lab is.
 
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { chromium, firefox, webkit } from "playwright-core";
 
@@ -24,14 +30,15 @@ const engines = (process.argv[2] ?? "chromium,firefox,isolated").split(",");
 const T0 = Date.now();
 const log = (...a) => console.log(`[${String(Math.round((Date.now() - T0) / 1000)).padStart(4)}s]`, ...a);
 
+const IMAGES = process.env.IMAGES ? readFileSync(process.env.IMAGES) : null;
 const EXERCISE = `
 title: Scale and expose a Deployment
-setup:
+${IMAGES ? "images: [images.tar]\n" : ""}setup:
   manifests:
     - url: web.yaml
-  ready:
+${IMAGES ? "    - url: redis.yaml\n" : ""}  ready:
     - rollout: deployment/web
-checks:
+${IMAGES ? "    - pods: app=redis\n" : ""}checks:
   - name: The web Deployment runs 3 replicas
     field: deployment/web
     jsonpath: "{.status.readyReplicas}"
@@ -58,6 +65,29 @@ spec:
       containers: [{ name: nginx, image: "nginx:alpine" }]
 `;
 
+const REDIS = `apiVersion: v1
+kind: Pod
+metadata: { name: redis, labels: { app: redis } }
+spec:
+  containers: [{ name: redis, image: "redis:7.4-alpine" }]
+`;
+
+/** The image file, as a static host serves it to another origin: CORS, and Range requests. */
+function serveImages(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Accept-Ranges", "bytes");
+  const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+  if (!m) return res.setHeader("Content-Length", IMAGES.length).end(req.method === "HEAD" ? undefined : IMAGES);
+  const start = Number(m[1]);
+  const end = Math.min(m[2] ? Number(m[2]) : IMAGES.length - 1, IMAGES.length - 1);
+  res.statusCode = 206;
+  res.setHeader("Content-Range", `bytes ${start}-${end}/${IMAGES.length}`);
+  res.setHeader("Content-Length", end - start + 1);
+  res.end(req.method === "HEAD" ? undefined : IMAGES.subarray(start, end + 1));
+}
+
 /** A training site: one page with the exercise inline, and web.yaml next to it. */
 function host(port, labOrigin, isolated) {
   const page = `<!doctype html><meta charset="utf-8"><title>Lesson</title>
@@ -71,6 +101,8 @@ function host(port, labOrigin, isolated) {
       res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
     }
     if (req.url === "/web.yaml") res.end(WEB);
+    else if (req.url === "/redis.yaml") res.end(REDIS);
+    else if (req.url === "/images.tar" && IMAGES) serveImages(req, res);
     else res.setHeader("Content-Type", "text/html").end(page);
   });
   return new Promise((r) => server.listen(port, "127.0.0.1", () => r(server)));

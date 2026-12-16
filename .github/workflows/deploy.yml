@@ -73,6 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f public/images/debian.erofs
+          test -f public/images/k8sdata.kws.gz
           # The guest reads the images in ranges, so a stale cached copy mixed
           # with a new one would corrupt the disk: tie their URLs' ?v= token to
           # their contents.

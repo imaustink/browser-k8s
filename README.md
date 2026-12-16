@@ -273,7 +273,8 @@ pull images. A few images are baked into the k8s disk and imported at boot:
 Use them by tag. Avoid `:latest` (and plain `nginx` or `busybox`, which mean
 `:latest`): Kubernetes' default pull policy for `:latest` is `Always`, which
 fails offline with `ErrImagePull`. Any other tag defaults to `IfNotPresent`
-and uses the local copy. Anything else fails to pull.
+and uses the local copy. For anything else, bring your own (see "Your own
+images" below).
 
 **Memory.** The cluster runs in its nodes' RAM (up to 4 GiB each, or 16 GiB
 in browsers with 64-bit WebAssembly memory: Chrome and Edge 133+, Firefox
@@ -296,7 +297,35 @@ for `kubectl` and small workloads, slow for anything compute-heavy. A lone
 node gets 4 CPUs by default on devices with 8 or more cores (it boots about
 10 s faster than with 2); beyond 4, more CPUs add little.
 
-## Adding an image
+## Your own images
+
+Package them into one file with the npm package's command, serve it, and name
+it in the URL (`?images=`, comma-separated, relative to the page) or in an
+exercise (`images:`):
+
+```sh
+npx browser-k8s images pack redis:7.4-alpine ghcr.io/acme/api:v3 ./my-app.tar -o public/images.tar
+# then open http://localhost:5173/?images=images.tar
+```
+
+It pulls each reference for `linux/arm64` with no Docker, or takes an image
+archive you already have (`docker save`, `podman save`, `crane pull`,
+`ferry image build --export`). The file is a plain tar: a list, then one image
+archive per image. Each node reads it lazily over HTTP and imports its images
+at boot, before Kubernetes runs any Pod.
+
+**Images live on your disk, not in RAM.** Each node keeps containerd's store
+(images, unpacked layers, containers' files) and k3s's own binaries on a data
+disk in the browser's origin private file system (OPFS), so a node's tmpfs
+holds a few MiB instead of hundreds. The unpacked image files are kept
+between visits, per node name, so a file is downloaded and unpacked only
+once; containerd's store starts over at every boot (a reload doesn't unmount
+the disk, so it can't be trusted afterwards). A private window, or a second tab
+of the same cluster, gets the store in memory instead (as before). `?store=memory`
+keeps it in memory on purpose. The site's storage, in the browser's settings,
+is where to clear it.
+
+## Adding an image to the k8s disk
 
 1. Add its reference (with a tag that isn't `:latest`) to `IMAGES` in
    [build/build-k8s-disk.sh](build/build-k8s-disk.sh), or pass it in

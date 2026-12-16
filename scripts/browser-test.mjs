@@ -30,6 +30,12 @@
 //   - addons-single: one node from a URL with the Gateway API and persistent
 //     volumes only: the demo answers through the Gateway, a claim keeps its
 //     file, and there is no IngressClass, Ingress or metrics-server;
+//   - images: needs dist/test-images.tar (browser-k8s images pack
+//     redis:7.4-alpine -o dist/test-images.tar): a control plane and a worker
+//     with it from ?images=; each node keeps containerd's store and k3s's
+//     binaries on its data disk (OPFS), not in RAM, and the worker runs redis
+//     from the file; after a reload (which doesn't unmount anything) the
+//     image file isn't unpacked again and every Pod still runs;
 //   - large: needs public/images/unkernel64.wasm (npm run setup) and an
 //     engine with shared memory64 (all three, as of WebKit 27): the launcher offers 16 GiB,
 //     and one 8 GiB node from a URL boots the wasm64 kernel, sees more than
@@ -371,6 +377,67 @@ async function large(engine) {
   }
 }
 
+/** A shell command on node `i` (as root, with the admin kubeconfig once it has one). */
+const nodeSh = (page, i) => (cmd) =>
+  page.evaluate(
+    async ([n, c]) => {
+      const r = await window.k8s.nodes[n].guest.exec("sh", ["-c", c], { user: "root", env: { KUBECONFIG: "/etc/rancher/k3s/k3s.yaml" } });
+      return `${r.stdout}${r.stderr}`.trim();
+    },
+    [i, cmd],
+  );
+
+async function images(engine) {
+  // Needs dist/test-images.tar: browser-k8s images pack redis:7.4-alpine -o dist/test-images.tar
+  const query = "?nodes=cp:2:2048,w:2:1024&images=test-images.tar&launch=1";
+  const { browser, page } = await open(engine, { query });
+  try {
+    for (const round of ["first visit", "reload"]) {
+      if (round === "reload") await page.reload();
+      await until("the cluster ready", async () => /^ready/.test((await page.textContent("#status")) ?? ""), 600);
+      for (const i of [0, 1]) {
+        const sh = nodeSh(page, i);
+        const mnt = await sh("findmnt -no SOURCE /var/lib/rancher/k3s/agent/containerd; findmnt -no SOURCE /var/lib/rancher/k3s/data; df -m /var/lib/rancher/k3s | awk 'NR == 2 { print $3 }'");
+        const [store, bin, tmpfsMiB] = mnt.split("\n");
+        if (!/^\/dev\/wd/.test(store) || !/^\/dev\/wd/.test(bin)) throw new Error(`node ${i}: containerd's store isn't on the data disk:\n${mnt}`);
+        if (Number(tmpfsMiB) > 64) throw new Error(`node ${i}: ${tmpfsMiB} MiB still in the tmpfs`);
+        const unpacked = /unpacking the images/.test(await sh("cat /var/log/k8s-boot.log"));
+        // Playwright's default WebKit context refuses OPFS (as a private window does): unkernel gives the disk in memory.
+        const disk = await page.evaluate((n) => {
+          const d = window.k8s.nodes[n].guest.disks.find((x) => x.store || x.kind === "data");
+          return d && { persistent: d.persistent, store: d.store, notice: d.notice, kind: d.kind };
+        }, i);
+        if (i === 0 && round === "first visit") log(`${engine}: images: node 0's data disk: ${JSON.stringify(disk)}`);
+        if (round === "reload" && unpacked && disk?.persistent) throw new Error(`node ${i}: unpacked the images again after a reload`);
+        if (round === "first visit" && !unpacked) throw new Error(`node ${i}: never unpacked the image file`);
+        log(`${engine}: images: ${round}: node ${i} keeps containerd on ${store}, ${tmpfsMiB} MiB in RAM (tmpfs)`);
+      }
+      const sh = nodeSh(page, 0);
+      await sh("kubectl delete pod mine --ignore-not-found --wait=false >/dev/null; sleep 1; kubectl run mine --image=redis:7.4-alpine --restart=Never --overrides='{\"spec\":{\"nodeName\":\"worker-1\"}}'");
+      try {
+        await until("redis from the image file on worker-1", async () => (await sh("kubectl get pod mine -o jsonpath='{.status.phase}'")) === "Running", 180);
+      } catch (e) {
+        log(`${engine}: images: ${round}: redis never ran; the cluster:`);
+        log(await sh("kubectl get nodes -o wide; kubectl get pods -A -o wide; kubectl get pod mine -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp} {.status.phase} {.status.reason} {.status.message}'; echo; kubectl get events -A --sort-by=.lastTimestamp | tail -n 25"));
+        log(await nodeSh(page, 1)("cat /var/log/k8s-boot.log; grep -iE 'mine|evict|orphan|kill|delet' /var/log/k3s.log | tail -n 30; crictl ps -a; crictl pods"));
+        throw e;
+      }
+      log(`${engine}: images: ${round}: redis:7.4-alpine runs on worker-1 from the image file`);
+      // Every other Pod runs too, and none has restarted (a half-written store crashes containers).
+      await until("every Pod Running without restarts", async () => {
+        const rows = (await sh("kubectl get pods -A --no-headers -o custom-columns=P:.status.phase,R:.status.containerStatuses[*].restartCount")).split("\n");
+        return rows.length > 0 && rows.every((r) => /^Running\s+0(,0)*$/.test(r.trim()));
+      }, 60).catch(async (e) => {
+        log(await sh("kubectl get pods -A -o wide"));
+        throw e;
+      });
+      log(`${engine}: images: ${round}: every Pod runs, no restarts`);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
 async function refuses(engine) {
   const { browser, page } = await open(engine, { removeJspi: true });
   try {
@@ -387,7 +454,7 @@ async function refuses(engine) {
 
 let failed = 0;
 for (const engine of engines) {
-  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large };
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images };
   for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);

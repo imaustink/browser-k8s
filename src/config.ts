@@ -27,6 +27,12 @@ export interface Assets {
   distroUrl: string;
   /** The k8s disk (build/build-k8s-disk.sh): k3s, offline images, boot scripts. */
   diskUrl: string;
+  /**
+   * The template of each node's data disk (build/make-data-template.mjs): an
+   * empty ext4 that unkernel seeds the node's disk in the browser's OPFS
+   * from, where containerd keeps its images instead of RAM.
+   */
+  dataTemplateUrl: string;
 }
 
 export function assets(): Assets {
@@ -36,6 +42,7 @@ export function assets(): Assets {
     kernel64Url: import.meta.env.VITE_KERNEL64 ? versioned(asset("/images/unkernel64.wasm")) : undefined,
     distroUrl: versioned(asset("/images/debian.erofs")),
     diskUrl: versioned(asset("/images/k8s.ext4")),
+    dataTemplateUrl: versioned(asset("/images/k8sdata.kws.gz")),
   };
 }
 
@@ -265,6 +272,20 @@ export function initialCluster(maxMiB = MEMORY_MAX_MIB): { nodes: NodeSpec[]; ad
     nodes: [normalizeNode({ role: "server", cpus: cpus ?? single.cpus, memoryMiB: mem ?? single.memoryMiB }, maxMiB)],
     addons,
     launch,
+  };
+}
+
+/**
+ * Image files for every node (made by `browser-k8s images pack`), from
+ * `?images=URL,URL` (relative to the page; another origin must allow CORS),
+ * and whether containerd keeps its store on the data disk (`?store=memory`:
+ * in RAM, as before). Not set in the launcher: kept in its links as given.
+ */
+export function imageOptions(search = window.location.search): { images: string[]; store: boolean } {
+  const params = new URLSearchParams(search);
+  return {
+    images: (params.get("images") ?? "").split(",").map((u) => u.trim()).filter(Boolean),
+    store: params.get("store") !== "memory",
   };
 }
 

@@ -45,7 +45,11 @@
 #      switches frames between the nodes; else a dummy interface, because k3s
 #      needs a default route
 #   3. puts k3s's data dir on a tmpfs: the cluster lives in RAM and is gone
-#      on reload, like every other change to the guest
+#      on reload, like every other change to the guest; containerd's store
+#      and k3s's binaries go on the node's data disk (the browser's OPFS)
+#      when it has one, so images take disk rather than RAM
+#   3b. unpacks the image disks the page attached (your images, made by
+#      `browser-k8s images pack`) for k3s to import
 #   4. points k3s at the offline images, which it imports at start: the
 #      base set, plus each add-on's only when it is on (k3s reads and imports
 #      every image it is given, on every node; the add-ons' images go to the
@@ -157,6 +161,65 @@ mkdir -p "$DATA"
 mountpoint -q "$DATA" || mount -t tmpfs -o mode=755,size=75% k3s "$DATA"
 mkdir -p "$DATA/agent/images"
 for f in "$DISK"/images/*.tar; do ln -sf "$f" "$DATA/agent/images/"; done
+
+# containerd's store (images, unpacked layers, containers' files) and k3s's
+# unpacked binaries on the node's data disk, labelled k8sdata: in the browser
+# it lives in the origin private file system, on the user's disk, so they
+# don't take the node's RAM. Without one (or if it won't mount) they stay on
+# the tmpfs, in RAM, as before.
+#
+# Only the unpacked image archives below are kept between visits. A reload
+# kills the VM without unmounting, so whatever was still in the guest's page
+# cache never reaches the disk: ext4's journal keeps the file system sound,
+# but a file's contents can come back as zeros. containerd would trust such a
+# snapshot and its containers would crash, so its store and k3s's binaries
+# start over at every boot (moved aside at once, deleted in the background).
+# The image archives are synced before they're marked done.
+STORE=/mnt/k8s-data
+IMAGES=$DATA/user-images
+if dev=$(blkid -L k8sdata 2>/dev/null) && mkdir -p "$STORE" && mount -o noatime "$dev" "$STORE"; then
+	for d in containerd k3s-data; do
+		if [ -e "$STORE/$d" ]; then mv "$STORE/$d" "$STORE/.old-$d-$$"; fi
+	done
+	setsid -f sh -c "rm -rf $STORE/.old-*" </dev/null >/dev/null 2>&1
+	rm -f "$STORE/k3s-version" # an earlier format's marker
+	mkdir -p "$STORE/containerd" "$DATA/agent/containerd" "$STORE/k3s-data" "$DATA/data"
+	mount --bind "$STORE/containerd" "$DATA/agent/containerd"
+	# k3s unpacks its own binaries (containerd, runc, the CNI plugins: about
+	# 250 MiB) into data/ at start: those go on the disk too.
+	mount --bind "$STORE/k3s-data" "$DATA/data"
+	IMAGES=$STORE/images
+	echo "[boot] containerd's store is on the data disk ($dev, $(df -h "$STORE" | awk 'NR == 2 { print $4 }') free)" >>"$LOG"
+fi
+
+# Your images: each image disk the page attached is a tar file that starts
+# with browser-k8s-images.txt (made by "browser-k8s images pack"). Its image
+# archives are unpacked next to containerd's store (once per file: kept on
+# the data disk between visits) and handed to k3s, which imports them before
+# it runs any Pod.
+mkdir -p "$IMAGES"
+USED=""
+for d in /dev/wd? /dev/vd?; do
+	[ -b "$d" ] && [ "$(head -c 22 "$d" 2>/dev/null)" = browser-k8s-images.txt ] || continue
+	id=$(tar --seek -xOf "$d" browser-k8s-images.txt | sha256sum | cut -c1-16)
+	USED="$USED $id"
+	if [ ! -e "$IMAGES/$id/.done" ]; then
+		echo "[boot] unpacking the images on $d: $(tar --seek -xOf "$d" browser-k8s-images.txt | awk '!/^#/ { print $3 }' | paste -sd ' ')" >>"$LOG"
+		rm -rf "${IMAGES:?}/$id"
+		mkdir -p "$IMAGES/$id"
+		tar --seek -xf "$d" -C "$IMAGES/$id" images
+		# On the disk before it's marked done (see above).
+		sync
+		: > "$IMAGES/$id/.done"
+		sync
+	fi
+	for f in "$IMAGES/$id"/images/*.tar; do ln -sf "$f" "$DATA/agent/images/user-$id-${f##*/}"; done
+done
+# Image disks this cluster no longer has: their unpacked copies go.
+for dir in "$IMAGES"/*/; do
+	[ -d "$dir" ] || continue
+	case " $USED " in *" $(basename "$dir") "*) ;; *) rm -rf "$dir" ;; esac
+done
 # The add-ons' Pods (Traefik, metrics-server, local-path-provisioner) all run
 # on the first control-plane node, and only it imports their images: k3s's
 # image store is in each node's memory (the tmpfs), and a 1 GiB worker has no
@@ -245,8 +308,13 @@ setsid -f sh -c '
 		echo "[boot] starting lb-controller (LoadBalancer Services)"
 		setsid -f lb-controller >>/var/log/lb-controller.log 2>&1 </dev/null
 	fi
+	# Pods are refused until the default namespace has its ServiceAccount, a
+	# few seconds after the node is Ready: wait for it before calling the
+	# cluster ready, so the first kubectl apply of a bare Pod works.
+	if [ '"$FIRST"' = 1 ]; then
+		until kubectl get serviceaccount default >/dev/null 2>&1; do alive; sleep 1; done
+	fi
 	if [ '"$DEMO"' = 1 ]; then
-		until kubectl get serviceaccount default >/dev/null 2>&1; do sleep 1; done
 		echo "[boot] running web-demo"
 		WEB_REPLICAS='"$NODES"' WEB_INGRESS='"$INGRESS"' WEB_GATEWAY='"$GATEWAY"' web-demo 2>&1 | tee /var/log/web-demo.log
 	fi

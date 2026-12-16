@@ -21,6 +21,9 @@
 #
 #   build/build-k8s-disk.sh [out.ext4]        default public/images/k8s.ext4
 #
+# Next to it, it also writes k8sdata.kws.gz: the template for each node's data
+# disk, where containerd keeps its images (build/make-data-template.mjs).
+#
 # Environment: K3S_VERSION, CRANE (path to crane), EXTRA_IMAGES (more image
 # refs, space-separated, pulled for linux/arm64).
 set -euo pipefail
@@ -127,3 +130,4 @@ size=$(( (kib * 108 / 100 + 16384) / 1024 ))
 rm -f "$out"
 "$MKE2FS" -q -t ext4 -L k8sdisk -O ^has_journal -m 0 -E root_owner=0:0 -d "$stage" "$out" "${size}M"
 echo "wrote $out ($(du -h "$out" | cut -f1), ${size} MiB): k3s $K3S_VERSION, ${#IMAGES[@]} images, ${#ADDON_IMAGES[@]} add-on images"
+MKE2FS="$MKE2FS" node "$root/build/make-data-template.mjs" "$(dirname "$out")/k8sdata.kws.gz"
