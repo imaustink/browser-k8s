@@ -16,9 +16,10 @@ time.
 | `manifests/`         | [guest/web-demo.yaml](guest/web-demo.yaml), and [guest/web-demo.html](guest/web-demo.html): the page nginx serves, a template filled in with the Pod and node |
 | `profile.sh`         | [guest/profile.sh](guest/profile.sh): `KUBECONFIG`, `k` alias, completion |
 
-The other two guest assets are not built here: the kernel comes from the
+The other guest assets are not built here: the kernel comes from the
 `unkernel` npm package, and Debian (`public/images/debian.erofs`, the guest's
-root) from unkernel's GitHub release (`npm run setup`).
+root) from unkernel's GitHub release (`npm run setup`). The exception is the
+kernel for nodes past 4 GiB (see "The wasm64 kernel" below).
 
 ## Build
 
@@ -84,3 +85,38 @@ on a worker. Then reload the page for the real thing.
   `k3s-images.txt` in its release).
 - unkernel (kernel and Debian image): the exact version in
   [package.json](../package.json). Bumping it changes both.
+
+## The wasm64 kernel
+
+The npm package's kernel is lowered to 32-bit memory: at most 4 GiB a node.
+unkernel's runtime also boots a kernel built for 64-bit memory (memory64, up
+to the browsers' 16 GiB), but unkernel doesn't publish one, so
+[kernel/](kernel/) builds it:
+
+| File | Does |
+| --- | --- |
+| [kernel/build-kernel64.sh](kernel/build-kernel64.sh) | builds unkernel's SMP kernel for memory64 at a given unkernel commit (Linux only; about 25 minutes on 7 CPUs; `INSTALL_DEPS=1` installs clang 22, Node 24 and Zig 0.16 with apt) |
+| [kernel/bundle-kernel64.mjs](kernel/bundle-kernel64.mjs) | adds the npm bundle's initramfs, command line and data disk template to it, so it boots like the bundled kernel |
+| [kernel/check-kernel64.mjs](kernel/check-kernel64.mjs) | checks the result and boots it in Node at 6 GiB |
+
+CI does all three ([kernel64.yml](../.github/workflows/kernel64.yml)) when the
+pinned unkernel changes, for the commit in its version
+(`0.3.0-261208-e33fa0c` is `e33fa0c`), and publishes `unkernel64.wasm` as the
+release `kernel64-v<unkernel version>`. `npm run setup` downloads it into
+`public/images/` if that release exists; without it, nodes stay at 4 GiB.
+After upgrading unkernel, the deploy that the workflow starts picks up the new
+kernel.
+
+To build it on a Mac, in a throwaway [ferry](https://github.com/imaustink/ferry) cluster:
+
+```sh
+ferry -p kernel64 up --disposable
+export KUBECONFIG="$(ferry -p kernel64 kubeconfig)"
+kubectl apply -f build/kernel/pod.yaml && kubectl wait --for=condition=Ready pod/kernel64-build
+kubectl cp build/kernel/build-kernel64.sh kernel64-build:/root/
+kubectl exec kernel64-build -- env INSTALL_DEPS=1 JOBS=7 bash /root/build-kernel64.sh e33fa0c /root/out
+kubectl cp kernel64-build:/root/out/vmlinux64-smp.wasm vmlinux64-smp.wasm
+node build/kernel/bundle-kernel64.mjs vmlinux64-smp.wasm public/images/unkernel64.wasm
+node build/kernel/check-kernel64.mjs public/images/unkernel64.wasm
+ferry -p kernel64 down --purge && ferry profile rm kernel64
+```

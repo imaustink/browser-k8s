@@ -109,6 +109,7 @@ on it. The page gives it:
 | Piece | What | Size |
 | --- | --- | --- |
 | Kernel | unkernel's bundle (from the npm package): the kernel lowered to 32-bit memory, its base initramfs, and a patch to the SMP kernel | 13 MB |
+| Kernel, nodes past 4 GiB | instead of the above, when a node asks for more than 4 GiB: the SMP kernel built for 64-bit memory with the same initramfs ([build/kernel/](../build/kernel/), from this repo's `kernel64-v<unkernel version>` release) | 14 MB |
 | Root | unkernel's Debian 13 image (erofs, read-only; changes go to an in-memory overlay) | 78 MB |
 | k8s disk | ext4, read-only: k3s, offline images, boot scripts ([build/](../build/)) | 146 MB |
 
@@ -130,10 +131,19 @@ the page bridges to the other nodes (section 4). k3s needs a default route to
 pick the node's address, so `k8s-boot` points one into `tap0` at an address
 nobody answers.
 
-**Memory.** Per node, 1–4 GiB (control-plane nodes at least 1.5 GiB). The bundled kernel
-is lowered to 32-bit memory so it runs everywhere JSPI does, which caps it at
-4 GiB. If the browser can't reserve the requested size, the page falls back
-to 1536, then 1024 MiB, and says so in the terminal.
+**Memory.** Per node, 1–4 GiB (control-plane nodes at least 1.5 GiB), or up
+to 16 GiB where the wasm64 kernel runs. The bundled kernel is lowered to
+32-bit memory so it runs everywhere JSPI does, which caps it at 4 GiB. Past
+that, a node needs unkernel's kernel built for 64-bit memory (memory64), which
+the npm package doesn't ship: this repo builds it from the same unkernel
+commit ([build/kernel/](../build/kernel/), `.github/workflows/kernel64.yml`)
+and publishes it as a release, and `npm run setup` downloads it. The launcher
+offers 6, 8, 12 and 16 GiB only when the deploy has that kernel and the
+browser can share 64-bit memory between workers (Chrome and Edge 133+,
+Firefox 134+, Safari 27); 16 GiB is the browsers' memory64 ceiling. The page loads the
+wasm64 kernel only when a node asks for more than 4 GiB, and then every node
+boots it. If the browser can't reserve the requested size, the page falls
+back to 8 GiB, 4 GiB, 1536, then 1024 MiB, and says so in the terminal.
 
 ---
 
@@ -273,9 +283,9 @@ in [spike/unkernel/](../spike/unkernel/). In short:
   the apiserver on v86.
 - **Memory:** v86 capped the guest at 1792 MiB; the bundled unkernel kernel
   allows 4 GiB, and a self-built wasm64 kernel 16 GiB (the browsers' memory64
-  ceiling). We don't ship the wasm64 kernel: it means building and pinning our
-  own kernel, and measurements showed 2 GiB is plenty for training-sized
-  workloads (100 idle nginx Pods fit in 1792 MiB).
+  ceiling). 2 GiB is plenty for training-sized workloads (100 idle nginx Pods
+  fit in 1792 MiB), so that stays the default; for real workloads we build and
+  ship the wasm64 kernel too, pinned to the npm package's unkernel commit.
 - **Real images:** standard `linux/arm64` images instead of 386-only builds.
 - **Real k3s:** the release binary instead of a hand-wired control plane.
 - **Cost:** Safari 26 and older can't run it (no JSPI).

@@ -115,7 +115,8 @@ context, which plain `http://` to an IP address isn't.
 The page opens on a launcher. Pick a preset (a single node, a control plane
 with two workers, or three control-plane nodes with a worker), or build your
 own: up to six nodes, each a control-plane node or a worker, with 2–8 CPUs and
-1–4 GiB of memory. The launcher shows the totals against your device and warns
+1–4 GiB of memory (up to 16 GiB in browsers with 64-bit WebAssembly memory; see "Memory"
+below). The launcher shows the totals against your device and warns
 about shapes that work badly (more virtual CPUs than cores, two control-plane
 nodes). The add-ons are off unless you check them (see "Add-ons" below):
 LoadBalancer Services, Ingress, the Gateway API, metrics and persistent
@@ -274,8 +275,11 @@ Use them by tag. Avoid `:latest` (and plain `nginx` or `busybox`, which mean
 fails offline with `ErrImagePull`. Any other tag defaults to `IfNotPresent`
 and uses the local copy. Anything else fails to pull.
 
-**Memory.** The cluster runs in its nodes' RAM (up to 4 GiB each), and the
-browser keeps every page a guest has touched until the tab closes. On one node
+**Memory.** The cluster runs in its nodes' RAM (up to 4 GiB each, or 16 GiB
+in browsers with 64-bit WebAssembly memory: Chrome and Edge 133+, Firefox
+134+, Safari 27), and the browser keeps every page a guest has touched until the tab
+closes. Past 4 GiB a node runs a kernel this repo builds for 64-bit memory
+([build/kernel/](build/kernel/)). On one node
 k3s, containerd and CoreDNS take about 500 MiB; an idle nginx Pod about
 10 MiB, so small exercises fit with room to spare, but memory-hungry
 workloads (JVMs, databases) won't. A four-node HA cluster asks for 7 GiB in

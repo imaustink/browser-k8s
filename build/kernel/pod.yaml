@@ -1,0 +1,13 @@
+# A pod to run build-kernel64.sh in on a Mac (ferry): see build/README.md.
+apiVersion: v1
+kind: Pod
+metadata: { name: kernel64-build }
+spec:
+  restartPolicy: Never
+  containers:
+    - name: build
+      image: debian:trixie
+      command: ["sleep", "infinity"]
+      resources:
+        requests: { cpu: "7", memory: 24Gi }
+        limits: { cpu: "7", memory: 24Gi }

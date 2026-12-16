@@ -1,0 +1,108 @@
+# Builds the wasm64 SMP kernel (nodes past 4 GiB) for the pinned unkernel
+# version and publishes it as the release kernel64-v<unkernel version>, with
+# unkernel64.wasm and unkernel64.wasm.sha256. `npm run setup` downloads it
+# from there (scripts/setup-assets.mjs), and the deploy serves it.
+#
+# unkernel's npm package ships only its kernel lowered to 32-bit memory (at
+# most 4 GiB). The runtime already boots a memory64 kernel; it just isn't
+# published, so this builds it from the same unkernel commit as the npm
+# version (its suffix: 0.3.0-261208-e33fa0c is commit e33fa0c) and adds the
+# npm bundle's initramfs to it (build/kernel/).
+#
+# Runs when the pinned unkernel or the build scripts change, and skips a
+# version that already has its release (run it by hand with "rebuild" to
+# replace one). Takes about 40 minutes on GitHub's arm64 runner. After
+# publishing, it starts a deploy so the site picks the kernel up.
+
+name: wasm64 kernel
+
+on:
+  push:
+    branches: [main]
+    paths: ["package-lock.json", "build/kernel/**", ".github/workflows/kernel64.yml"]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild and replace the release even if it exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: kernel64
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which unkernel
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package-lock.json').packages['node_modules/unkernel'].version")
+          commit=${version##*-}
+          tag="kernel64-v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" > /dev/null 2>&1 && [ "${{ inputs.rebuild }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$tag already has its release"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "building $tag from unkernel $commit"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.skip != 'true'
+        with:
+          node-version: 24
+          cache: npm
+
+      # For node_modules/unkernel/dist/unkernel.wasm (the initramfs to bundle);
+      # no postinstall downloads.
+      - name: Install dependencies
+        if: steps.version.outputs.skip != 'true'
+        run: npm ci --ignore-scripts
+
+      - name: Build the kernel
+        if: steps.version.outputs.skip != 'true'
+        run: INSTALL_DEPS=1 build/kernel/build-kernel64.sh "${{ steps.version.outputs.commit }}" "$RUNNER_TEMP/kernel"
+
+      - name: Bundle and check
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kernel"
+          node build/kernel/bundle-kernel64.mjs "$out/vmlinux64-smp.wasm" "$out/unkernel64.wasm"
+          node build/kernel/check-kernel64.mjs "$out/unkernel64.wasm"
+          (cd "$out" && sha256sum unkernel64.wasm > unkernel64.wasm.sha256)
+          cat "$out/unkernel64.wasm.sha256"
+
+      - name: Publish the release
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          tag="${{ steps.version.outputs.tag }}"
+          out="$RUNNER_TEMP/kernel"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$out/unkernel64.wasm" "$out/unkernel64.wasm.sha256" --clobber
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "wasm64 kernel for unkernel ${{ steps.version.outputs.version }}" \
+              --notes "unkernel's SMP kernel built for 64-bit memory from pithings/unkernel@${{ steps.version.outputs.commit }}, with the npm bundle's initramfs: lets a node have up to 16 GiB. Built by .github/workflows/kernel64.yml; \`npm run setup\` downloads it." \
+              "$out/unkernel64.wasm" "$out/unkernel64.wasm.sha256"
+          fi
+
+      - name: Deploy with it
+        if: steps.version.outputs.skip != 'true' && github.ref == 'refs/heads/main'
+        run: gh workflow run deploy.yml --ref main

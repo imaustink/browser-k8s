@@ -29,7 +29,11 @@
 //     Pods; and a PersistentVolumeClaim keeps a file from one Pod to the next;
 //   - addons-single: one node from a URL with the Gateway API and persistent
 //     volumes only: the demo answers through the Gateway, a claim keeps its
-//     file, and there is no IngressClass, Ingress or metrics-server.
+//     file, and there is no IngressClass, Ingress or metrics-server;
+//   - large: needs public/images/unkernel64.wasm (npm run setup) and an
+//     engine with shared memory64 (all three, as of WebKit 27): the launcher offers 16 GiB,
+//     and one 8 GiB node from a URL boots the wasm64 kernel, sees more than
+//     4 GiB, gets the demo running, and writes and reads back 5 GiB.
 //
 // Browsers: `npx playwright-core install chromium firefox webkit`, or set
 // CHROME to a Chrome binary to use it instead of Playwright's Chromium.
@@ -333,6 +337,40 @@ async function addonsSingle(engine) {
   }
 }
 
+async function large(engine) {
+  const { browser, page } = await open(engine);
+  try {
+    await page.waitForSelector("#launcher:not([hidden])", { timeout: 30000 });
+    const sizes = await page.$$eval("#node-list select[aria-label$='memory'] option", (os) => os.map((o) => o.value));
+    if (!sizes.includes("16384")) throw new Error(`the launcher should offer 16 GiB; offers ${sizes.join(", ")}`);
+    log(`${engine}: large: the launcher offers up to ${sizes.at(-1)} MiB`);
+  } finally {
+    await browser.close();
+  }
+  const run = await open(engine, { query: "?nodes=cp:2:8192&launch=1" });
+  const sh = clusterSh(run.page);
+  try {
+    await until("the node ready", async () => /^ready/.test((await run.page.textContent("#status")) ?? ""), 600);
+    const got = await run.page.evaluate(() => ({ mib: window.k8s.nodes[0].memoryMiB, memory64: window.k8s.nodes[0].guest.memory64 }));
+    if (!got.memory64 || got.mib !== 8192) throw new Error(`expected the wasm64 kernel with 8192 MiB, got ${JSON.stringify(got)}`);
+    const kib = Number(/MemTotal:\s+(\d+)/.exec(await sh("grep MemTotal /proc/meminfo"))?.[1] ?? 0);
+    if (kib <= 4 * 1024 * 1024) throw new Error(`the guest sees ${kib} kB`);
+    await until("the demo running", async () => DEMO.test(await sh("curl -s -m 5 $(kubectl get svc web -o jsonpath='{.spec.clusterIP}')")), 180);
+    log(`${engine}: large: 8 GiB node ready, MemTotal ${(kib / 1048576).toFixed(1)} GiB, demo answers`);
+    // Use memory past the 32-bit kernel's 4 GiB: 5 GiB of random data in a tmpfs, read back.
+    const fill = await sh(
+      "mkdir -p /mnt/fill && mount -t tmpfs -o size=6g tmpfs /mnt/fill && " +
+        "head -c 1073741824 /dev/urandom > /mnt/fill/0 && for i in 1 2 3 4; do cp /mnt/fill/0 /mnt/fill/$i; done && " +
+        "cat /mnt/fill/* | wc -c && cmp /mnt/fill/0 /mnt/fill/4 && echo same; grep MemAvailable /proc/meminfo; " +
+        "kubectl get node -o jsonpath='{.items[0].status.conditions[?(@.type==\"Ready\")].status}'; echo; umount /mnt/fill",
+    );
+    if (!/^5368709120$/m.test(fill) || !/^same$/m.test(fill) || !/^True$/m.test(fill)) throw new Error(`filling 5 GiB:\n${fill}`);
+    log(`${engine}: large: wrote and read back 5 GiB in the guest, node still Ready`);
+  } finally {
+    await run.browser.close();
+  }
+}
+
 async function refuses(engine) {
   const { browser, page } = await open(engine, { removeJspi: true });
   try {
@@ -349,7 +387,7 @@ async function refuses(engine) {
 
 let failed = 0;
 for (const engine of engines) {
-  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle };
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large };
   for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);

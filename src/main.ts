@@ -13,8 +13,10 @@ import {
   formatNodes,
   hostInfo,
   initialCluster,
+  LARGE_MEMORY_MAX_MIB,
   MAX_NODES,
-  MEMORY_CHOICES,
+  MEMORY_MAX_MIB,
+  memoryChoices,
   normalizeNode,
   orderNodes,
   PRESETS,
@@ -68,7 +70,7 @@ function option(value: number | string, label: string, selected: boolean): HTMLO
   return o;
 }
 
-function showLauncher(start: NodeSpec[], startAddons: Addons): Promise<{ nodes: NodeSpec[]; addons: Addons }> {
+function showLauncher(start: NodeSpec[], startAddons: Addons, maxMiB: number): Promise<{ nodes: NodeSpec[]; addons: Addons }> {
   let nodes = orderNodes(start);
   let addons = normalizeAddons(startAddons);
   const boxes = new Map<AddonKey, HTMLInputElement>();
@@ -134,7 +136,7 @@ function showLauncher(start: NodeSpec[], startAddons: Addons): Promise<{ nodes: 
         role.setAttribute("aria-label", `${planned[i].name} role`);
         for (const r of ["server", "agent"] as NodeRole[]) role.append(option(r, ROLE_LABEL[r], r === node.role));
         role.addEventListener("change", () => {
-          nodes[i] = normalizeNode({ ...node, role: role.value as NodeRole });
+          nodes[i] = normalizeNode({ ...node, role: role.value as NodeRole }, maxMiB);
           render();
         });
 
@@ -148,7 +150,7 @@ function showLauncher(start: NodeSpec[], startAddons: Addons): Promise<{ nodes: 
 
         const mem = document.createElement("select");
         mem.setAttribute("aria-label", `${planned[i].name} memory`);
-        for (const m of MEMORY_CHOICES[node.role]) mem.append(option(m, fmtMiB(m), m === node.memoryMiB));
+        for (const m of memoryChoices(node.role, maxMiB)) mem.append(option(m, fmtMiB(m), m === node.memoryMiB));
         mem.addEventListener("change", () => {
           nodes[i] = { ...node, memoryMiB: Number(mem.value) };
           render();
@@ -385,8 +387,10 @@ async function main(): Promise<void> {
     return;
   }
 
-  const initial = initialCluster();
-  const { nodes: specs, addons } = initial.launch ? initial : await showLauncher(initial.nodes, initial.addons);
+  // Past 4 GiB a node needs the wasm64 kernel: in this deploy, and a browser with shared memory64.
+  const maxMiB = assets().kernel64Url && support.memory64 ? LARGE_MEMORY_MAX_MIB : MEMORY_MAX_MIB;
+  const initial = initialCluster(maxMiB);
+  const { nodes: specs, addons } = initial.launch ? initial : await showLauncher(initial.nodes, initial.addons, maxMiB);
   // A reload (or a shared link) brings back the same cluster; "New cluster" goes back to the launcher.
   history.replaceState(null, "", urlFor(specs, addons, true));
   const newCluster = $<HTMLAnchorElement>("new-cluster");
