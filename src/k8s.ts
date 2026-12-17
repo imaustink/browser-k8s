@@ -1,5 +1,5 @@
 import { createKernel, loadKernelModule, type Pty } from "unkernel";
-import { formatAddons, type Addons, type Assets, type NodeRole, type NodeSpec } from "./config";
+import { formatAddons, MEMORY_MAX_MIB, type Addons, type Assets, type NodeRole, type NodeSpec } from "./config";
 import { FrameSwitch } from "./net/switch";
 
 /** A running guest: unkernel's kernel handle (a worker-backed kernel). */
@@ -99,12 +99,7 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
   const first = nodes[0];
 
   events.onStatus("downloading kernel…");
-  const kernel = await loadKernelModule(files.kernelUrl, {
-    smp: true,
-    onProgress: (p) => {
-      if (p.total) events.onStatus(`downloading kernel ${Math.floor((p.loaded / p.total) * 100)}%`);
-    },
-  });
+  const kernel = await loadKernel(files, nodes, events);
 
   events.onStatus(nodes.length === 1 ? "booting Linux…" : `booting ${nodes.length} nodes…`);
   const guestUp = new Map<ClusterNode, Promise<Guest>>();
@@ -113,11 +108,11 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
       node,
       (async () => {
         const guest = await createKernel({
-          kernel,
+          kernel: kernel.module,
           worker: true,
           cpus: node.cpus,
-          memoryMiB: node.requestedMiB,
-          memoryFallbackMiB: [1536, 1024].filter((m) => m < node.requestedMiB),
+          memoryMiB: Math.min(node.requestedMiB, kernel.maxMiB),
+          memoryFallbackMiB: memoryFallbacks(Math.min(node.requestedMiB, kernel.maxMiB)),
           // GitHub Pages' edge nodes disagree on ETags, so check ranges by size
           // only; the URLs carry a content hash instead (config.ts).
           distro: { kind: "http", url: files.distroUrl, readOnly: true, ignoreValidator: true },
@@ -179,6 +174,39 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
     },
     httpGet: (url, timeoutMs = 5000) => httpGet(firstGuest, url, timeoutMs),
   };
+}
+
+/**
+ * What a node falls back to when the browser won't reserve its memory:
+ * halving down from a large node, then the small sizes. unkernel tries them
+ * in order.
+ */
+export function memoryFallbacks(requestedMiB: number): number[] {
+  return [8192, 4096, 1536, 1024].filter((m) => m < requestedMiB);
+}
+
+/**
+ * The kernel for this cluster: the bundled one (lowered to 32-bit memory, at
+ * most 4 GiB a node), or, if a node asks for more and the deploy has it, the
+ * wasm64 one (build/kernel/), with the same initramfs. One kernel serves
+ * every node. If the wasm64 kernel won't load, nodes get 4 GiB instead.
+ */
+async function loadKernel(
+  files: Assets,
+  nodes: ClusterNode[],
+  events: BootEvents,
+): Promise<{ module: WebAssembly.Module; maxMiB: number }> {
+  const onProgress = (p: { loaded: number; total?: number }) => {
+    if (p.total) events.onStatus(`downloading kernel ${Math.floor((p.loaded / p.total) * 100)}%`);
+  };
+  if (files.kernel64Url && nodes.some((n) => n.requestedMiB > MEMORY_MAX_MIB)) {
+    try {
+      return { module: await loadKernelModule(files.kernel64Url, { smp: true, onProgress }), maxMiB: Infinity };
+    } catch (err) {
+      console.warn("browser-k8s: the wasm64 kernel did not load; nodes get at most 4 GiB", err);
+    }
+  }
+  return { module: await loadKernelModule(files.kernelUrl, { smp: true, onProgress }), maxMiB: MEMORY_MAX_MIB };
 }
 
 /**

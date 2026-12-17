@@ -1,9 +1,14 @@
 # Builds the Vite app and the guest images, and publishes them to GitHub Pages.
 #
-# Everything is built here from the committed sources; no release assets or
+# Everything is built here from the committed sources (the wasm64 kernel, from
+# this repo's own release, aside); no other release assets or
 # repo variables are needed:
 #   - public/images/debian.erofs: unkernel's Debian image, downloaded from the
 #     release of the pinned unkernel version and checked (npm run setup).
+#   - public/images/unkernel64.wasm: the wasm64 kernel (nodes past 4 GiB),
+#     from this repo's kernel64-v<unkernel version> release (kernel64.yml), if
+#     there is one for the pinned unkernel (npm run setup). Without it nodes
+#     are limited to 4 GiB.
 #   - public/images/k8s.ext4: k3s, the offline container images and the boot
 #     scripts in build/guest/ (npm run build:disk). Pulls about 125 MB, no
 #     Docker; cached between runs by the build script's inputs.
@@ -51,7 +56,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends e2fsprogs
 
       # npm ci runs postinstall (scripts/setup-assets.mjs), which downloads
-      # and checks debian.erofs.
+      # and checks debian.erofs, and unkernel64.wasm when it has a release.
       - name: Install dependencies
         run: npm ci
 
@@ -71,7 +76,9 @@ jobs:
           # The guest reads the images in ranges, so a stale cached copy mixed
           # with a new one would corrupt the disk: tie their URLs' ?v= token to
           # their contents.
-          echo "VITE_ASSET_VERSION=$(cat public/images/debian.erofs public/images/k8s.ext4 | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
+          images="public/images/debian.erofs public/images/k8s.ext4"
+          if [ -f public/images/unkernel64.wasm ]; then images="$images public/images/unkernel64.wasm"; fi
+          echo "VITE_ASSET_VERSION=$(cat $images | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
 
       - name: Build
         env:

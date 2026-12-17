@@ -12,9 +12,28 @@ import { checkSupport } from "unkernel";
  */
 export interface Support {
   ok: boolean;
+  /**
+   * The browser can give a node shared 64-bit memory, so the wasm64 kernel
+   * can run there (past 4 GiB): Chrome and Edge 133+, Firefox 134+, Safari 27
+   * (tested in Playwright's Chromium, Firefox and WebKit 27).
+   */
+  memory64: boolean;
   title: string;
   detail: string;
   problems: string[];
+}
+
+/**
+ * Shared 64-bit wasm memory, as the wasm64 kernel's worker CPUs need it.
+ * Reserves no memory: one page, growable to 16 GiB.
+ */
+export function sharedMemory64(): boolean {
+  try {
+    new WebAssembly.Memory({ initial: 1n, maximum: 262144n, shared: true, address: "i64" } as unknown as WebAssembly.MemoryDescriptor);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Safari (desktop or iOS), or any iOS browser: all of them are WebKit. */
@@ -28,17 +47,20 @@ export function isSafari(): boolean {
 export async function detectSupport(): Promise<Support> {
   const report = await checkSupport().catch((e: unknown) => ({
     ok: false,
+    memory64: false,
     problems: [e instanceof Error ? e.message : String(e)],
   }));
+  const memory64 = report.memory64 && sharedMemory64();
   const problems = [...report.problems];
   if (!window.crossOriginIsolated) {
     problems.push("the page is not cross-origin isolated (no SharedArrayBuffer for the guest's CPUs)");
   }
-  if (report.ok && problems.length === 0) return { ok: true, title: "", detail: "", problems };
+  if (report.ok && problems.length === 0) return { ok: true, memory64, title: "", detail: "", problems };
 
   if (isSafari()) {
     return {
       ok: false,
+      memory64,
       title: "This version of Safari isn't supported",
       detail:
         "browser-k8s runs Linux compiled to WebAssembly, which needs WebAssembly JSPI. " +
@@ -50,6 +72,7 @@ export async function detectSupport(): Promise<Support> {
   }
   return {
     ok: false,
+    memory64,
     title: "This browser can't run browser-k8s",
     detail:
       "browser-k8s runs Linux compiled to WebAssembly, which needs WebAssembly JSPI. " +

@@ -17,6 +17,12 @@ const versioned = (url: string): string => (version ? `${url}?v=${encodeURICompo
 export interface Assets {
   /** The unkernel bundle: kernel, base initramfs and the patch to the SMP kernel. */
   kernelUrl: string;
+  /**
+   * The SMP kernel built for 64-bit memory (build/kernel/), with the same
+   * initramfs: nodes past 4 GiB. Only when the deploy has it (npm run setup
+   * downloads it); see largeMemoryAvailable().
+   */
+  kernel64Url?: string;
   /** Debian (unkernel's image): each node's read-only root, under an in-memory overlay. */
   distroUrl: string;
   /** The k8s disk (build/build-k8s-disk.sh): k3s, offline images, boot scripts. */
@@ -27,6 +33,7 @@ export function assets(): Assets {
   return {
     // Vite copies the package's kernel into assets/ under a content hash.
     kernelUrl: bundledKernelUrl.href,
+    kernel64Url: import.meta.env.VITE_KERNEL64 ? versioned(asset("/images/unkernel64.wasm")) : undefined,
     distroUrl: versioned(asset("/images/debian.erofs")),
     diskUrl: versioned(asset("/images/k8s.ext4")),
   };
@@ -135,11 +142,21 @@ export function parseAddons(names: string[]): { addons: Addons; unknown?: string
 }
 
 export const CPU_CHOICES = [2, 3, 4, 6, 8];
-/** The bundled (lowered) kernel addresses at most 4 GiB; a control-plane node needs more than a worker. */
-export const MEMORY_CHOICES: Record<NodeRole, number[]> = {
-  server: [1536, 2048, 3072, 4096],
-  agent: [1024, 1536, 2048, 3072, 4096],
+/** The bundled kernel is lowered to 32-bit memory, so it addresses at most 4 GiB. */
+export const MEMORY_MAX_MIB = 4096;
+/** The wasm64 kernel (Assets.kernel64Url) goes to the browsers' memory64 ceiling, 16 GiB. */
+export const LARGE_MEMORY_MAX_MIB = 16384;
+
+/** Every size the launcher offers; a control-plane node needs more than a worker. */
+const MEMORY_SIZES: Record<NodeRole, number[]> = {
+  server: [1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384],
+  agent: [1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384],
 };
+
+/** The sizes for a node of `role`, up to `maxMiB` (MEMORY_MAX_MIB, or LARGE_MEMORY_MAX_MIB where the wasm64 kernel runs). */
+export function memoryChoices(role: NodeRole, maxMiB = MEMORY_MAX_MIB): number[] {
+  return MEMORY_SIZES[role].filter((m) => m <= maxMiB);
+}
 
 /** What the browser says about the device (deviceMemory: Chromium only, rounded, at most 8). */
 export function hostInfo(): { cores?: number; memoryGiB?: number } {
@@ -193,12 +210,12 @@ export const PRESETS: Preset[] = [
 const nearest = (choices: number[], n: number): number =>
   choices.reduce((best, c) => (Math.abs(c - n) < Math.abs(best - n) ? c : best), choices[0]);
 
-/** Snap a node to the choices the launcher offers. */
-export function normalizeNode(node: NodeSpec): NodeSpec {
+/** Snap a node to the choices the launcher offers (memory up to `maxMiB`). */
+export function normalizeNode(node: NodeSpec, maxMiB = MEMORY_MAX_MIB): NodeSpec {
   return {
     role: node.role,
     cpus: nearest(CPU_CHOICES, node.cpus),
-    memoryMiB: nearest(MEMORY_CHOICES[node.role], node.memoryMiB),
+    memoryMiB: nearest(memoryChoices(node.role, maxMiB), node.memoryMiB),
   };
 }
 
@@ -212,12 +229,12 @@ export function formatNodes(nodes: NodeSpec[]): string {
   return nodes.map((n) => `${n.role === "server" ? "cp" : "w"}:${n.cpus}:${n.memoryMiB}`).join(",");
 }
 
-export function parseNodes(text: string): NodeSpec[] | null {
+export function parseNodes(text: string, maxMiB = MEMORY_MAX_MIB): NodeSpec[] | null {
   const nodes: NodeSpec[] = [];
   for (const part of text.split(",")) {
     const m = /^(cp|w):(\d+):(\d+)$/.exec(part.trim());
     if (!m) return null;
-    nodes.push(normalizeNode({ role: m[1] === "cp" ? "server" : "agent", cpus: Number(m[2]), memoryMiB: Number(m[3]) }));
+    nodes.push(normalizeNode({ role: m[1] === "cp" ? "server" : "agent", cpus: Number(m[2]), memoryMiB: Number(m[3]) }, maxMiB));
   }
   return nodes.length ? orderNodes(nodes).slice(0, MAX_NODES) : null;
 }
@@ -232,19 +249,20 @@ function int(value: string | null | undefined): number | undefined {
  * The cluster the launcher starts with, from the URL: `?nodes=` (as
  * formatNodes writes it), or a single node sized by `?mem=` (MiB) and
  * `?cpus=`, or VITE_MEMORY_MB; `?addons=` (as formatAddons writes it; unknown
- * names are ignored). `?launch=1` skips the launcher.
+ * names are ignored). `?launch=1` skips the launcher. Memory is capped at
+ * `maxMiB`, what this browser and deploy can give a node.
  */
-export function initialCluster(): { nodes: NodeSpec[]; addons: Addons; launch: boolean } {
+export function initialCluster(maxMiB = MEMORY_MAX_MIB): { nodes: NodeSpec[]; addons: Addons; launch: boolean } {
   const params = new URLSearchParams(window.location.search);
   const launch = params.get("launch") === "1";
   const addons = parseAddons((params.get("addons") ?? "").split(",").filter((n) => !parseAddons([n]).unknown)).addons;
-  const fromUrl = parseNodes(params.get("nodes") ?? "");
+  const fromUrl = parseNodes(params.get("nodes") ?? "", maxMiB);
   if (fromUrl) return { nodes: fromUrl, addons, launch };
   const single = PRESETS[0].nodes()[0];
   const mem = int(params.get("mem")) ?? int(import.meta.env.VITE_MEMORY_MB);
   const cpus = int(params.get("cpus"));
   return {
-    nodes: [normalizeNode({ role: "server", cpus: cpus ?? single.cpus, memoryMiB: mem ?? single.memoryMiB })],
+    nodes: [normalizeNode({ role: "server", cpus: cpus ?? single.cpus, memoryMiB: mem ?? single.memoryMiB }, maxMiB)],
     addons,
     launch,
   };

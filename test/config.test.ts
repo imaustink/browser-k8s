@@ -3,7 +3,9 @@ import {
   checkCluster,
   formatAddons,
   formatNodes,
+  LARGE_MEMORY_MAX_MIB,
   MAX_NODES,
+  memoryChoices,
   NO_ADDONS,
   normalizeNode,
   orderNodes,
@@ -11,7 +13,7 @@ import {
   parseNodes,
   type NodeSpec,
 } from "../src/config";
-import { planNodes } from "../src/k8s";
+import { memoryFallbacks, planNodes } from "../src/k8s";
 
 const cp = (cpus = 2, memoryMiB = 2048): NodeSpec => ({ role: "server", cpus, memoryMiB });
 const w = (cpus = 2, memoryMiB = 1024): NodeSpec => ({ role: "agent", cpus, memoryMiB });
@@ -31,6 +33,11 @@ describe("parseNodes and formatNodes", () => {
   it("snaps CPUs and memory to the launcher's choices", () => {
     expect(parseNodes("cp:5:2000")).toEqual([cp(4, 2048)]);
     expect(parseNodes("w:100:99999")).toEqual([w(8, 4096)]);
+  });
+
+  it("allows up to 16 GiB a node where the wasm64 kernel runs", () => {
+    expect(parseNodes("cp:2:8192,w:2:99999", LARGE_MEMORY_MAX_MIB)).toEqual([cp(2, 8192), w(2, 16384)]);
+    expect(parseNodes("cp:2:8192")).toEqual([cp(2, 4096)]);
   });
 
   it(`keeps at most ${MAX_NODES} nodes`, () => {
@@ -78,6 +85,18 @@ describe("normalizeNode and orderNodes", () => {
   it("gives a control-plane node at least 1.5 GiB", () => {
     expect(normalizeNode(cp(2, 512)).memoryMiB).toBe(1536);
     expect(normalizeNode(w(2, 512)).memoryMiB).toBe(1024);
+  });
+
+  it("offers sizes past 4 GiB only up to the ceiling it is given", () => {
+    expect(memoryChoices("server")).toEqual([1536, 2048, 3072, 4096]);
+    expect(memoryChoices("agent", LARGE_MEMORY_MAX_MIB)).toEqual([1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384]);
+    expect(normalizeNode(w(2, 7000), LARGE_MEMORY_MAX_MIB).memoryMiB).toBe(6144);
+  });
+
+  it("falls back from a large node through smaller sizes", () => {
+    expect(memoryFallbacks(16384)).toEqual([8192, 4096, 1536, 1024]);
+    expect(memoryFallbacks(4096)).toEqual([1536, 1024]);
+    expect(memoryFallbacks(1024)).toEqual([]);
   });
 
   it("orders without losing nodes", () => {
