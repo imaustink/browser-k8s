@@ -43,6 +43,7 @@ addons: [ingress, storage]       # optional; any of loadbalancer, ingress, gatew
                                  # on), metrics, storage. See the README.
 namespace: default               # optional; the default namespace for every check
 images: [images.tar]             # optional; your images (see Images below)
+registry: registry/              # optional; a static registry (see Images below)
 
 setup:
   manifests:                     # applied in order with kubectl apply
@@ -106,8 +107,9 @@ Checks run as root on a node, through the same `kubectl` the learner uses, so
 
 ### Images
 
-There is no registry and no network outside the cluster. Out of the box, Pods
-can use the images on the k8s disk: `nginx:alpine` and `busybox:1.37`.
+The cluster reaches the internet only as far as a web page can (see "The
+internet" below), and no registry allows that. Out of the box, Pods can use
+the images on the k8s disk: `nginx:alpine` and `busybox:1.37`.
 
 For your own, package them into one file with the npm package's command and
 serve it next to the exercise:
@@ -141,11 +143,42 @@ In a private window, or in a second tab of the same cluster, the store is in
 memory instead.
 
 Use a tag other than `latest`: Kubernetes always pulls `:latest` (the pull
-policy `Always`), which fails offline. Any other tag uses the local copy.
+policy `Always`), which fails unless a static registry has it. Any other tag
+uses the local copy.
 
 The lab reads the file itself, in ranges, from the exercise's site: if that
 isn't the lab's own origin, serve it with `Access-Control-Allow-Origin` (GitHub
 Pages does).
+
+#### A static registry
+
+The other way to bring images: serve them as files that act like a registry,
+and the nodes pull each image when a Pod needs it, rather than importing every
+image at boot. Better for many images, or big ones only some exercises use.
+
+```sh
+npx browser-k8s images registry redis:7.4-alpine ghcr.io/acme/api:v3 -o registry
+```
+
+```yaml
+registry: registry/              # relative to the exercise
+```
+
+Every node uses it as a mirror for Docker Hub, ghcr.io, quay.io,
+registry.k8s.io, gcr.io and public ECR, so `image: ghcr.io/acme/api:v3`
+pulls from it. Layers shared by several images are stored once. Serve it
+with `Access-Control-Allow-Origin` if it isn't on the lab's origin. A pulled
+image is in containerd's store, which starts over at each boot.
+
+### The internet
+
+The nodes' HTTP and HTTPS requests, and their Pods', are made by the page
+with `fetch()`. So they reach the sites that allow web pages to: GitHub's raw
+files (`kubectl apply -f https://raw.githubusercontent.com/...` works), npm's
+registry, PyPI. Other sites (most registries, Linux package mirrors) answer
+with a 502 whose body says why. The node and its Pods trust the certificates
+this takes, with no setup. Only ports 80 and 443. `egress: false` in the
+exercise turns it off.
 
 ## The element
 

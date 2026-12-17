@@ -95,20 +95,47 @@ async function handle(req: Request, opts: EgressOptions): Promise<Answer> {
       } catch {} // a header the browser won't let a page set
     }
   }
+  const body = req.body && req.method !== "GET" && req.method !== "HEAD" ? (req.body as Uint8Array<ArrayBuffer>) : undefined;
+  const init = (h: Headers): RequestInit => ({ method: req.method, headers: h, body, redirect: "follow", credentials: "omit", mode: "cors" });
   let res: Response;
   try {
-    res = await f(url, { method: req.method, headers, body: req.body && req.method !== "GET" && req.method !== "HEAD" ? (req.body as Uint8Array<ArrayBuffer>) : undefined, redirect: "follow", credentials: "omit", mode: "cors" });
+    res = await f(url, init(headers));
   } catch (err) {
-    opts.log?.(`egress: ${req.method} ${url}: refused`);
-    return text(
-      502,
-      `browser-k8s: the browser couldn't fetch ${url}.\n` +
-        `A web page can only reach sites that allow it (CORS), and this one doesn't, or it can't be reached.\n` +
-        `(${err instanceof Error ? err.message : err})\n`,
-    );
+    // Headers beyond the few a page may always send make the browser ask the
+    // site first (preflight), and many sites that allow pages say no to
+    // those: npm to npm's own (npm-command), PyPI to pip's Cache-Control.
+    // Once more without them.
+    const plain = safelisted(headers);
+    try {
+      if ([...plain].length === [...headers].length) throw err;
+      res = await f(url, init(plain));
+      opts.log?.(`egress: ${req.method} ${url}: without its own headers`);
+    } catch {
+      opts.log?.(`egress: ${req.method} ${url}: refused`);
+      return text(
+        502,
+        `browser-k8s: the browser couldn't fetch ${url}.\n` +
+          `A web page can only reach sites that allow it (CORS), and this one doesn't, or it can't be reached.\n` +
+          `(${err instanceof Error ? err.message : err})\n`,
+      );
+    }
   }
   opts.log?.(`egress: ${req.method} ${url}: ${res.status}`);
   return { status: res.status, statusText: res.statusText, headers: [...res.headers].filter(([k]) => !DROP_RESPONSE.has(k.toLowerCase())), body: res.body };
+}
+
+// The headers a page may send without the browser asking the site first
+// (CORS-safelisted request headers), with the values it allows.
+const SIMPLE_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
+function safelisted(h: Headers): Headers {
+  const out = new Headers();
+  for (const [k, v] of h) {
+    const simple =
+      k === "accept" || k === "accept-language" || k === "content-language" || (k === "range" && /^bytes=\d+-\d*$/.test(v)) ||
+      (k === "content-type" && SIMPLE_TYPES.includes(v.split(";")[0].trim().toLowerCase()));
+    if (simple && v.length <= 128) out.append(k, v);
+  }
+  return out;
 }
 
 // --- The static registry ------------------------------------------------------------

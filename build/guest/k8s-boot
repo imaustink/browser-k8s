@@ -289,6 +289,25 @@ if [ "$FIRST" = 1 ]; then
 	[ "$STORAGE" != 1 ] || addon local-storage.yaml
 fi
 
+# Pods trust the egress CA too: containerd starts every container from a spec
+# that mounts the node's CA bundle where images keep theirs (egress spec). A
+# drop-in k3s's containerd config imports points runc at it. Here, after the
+# data disk: k3s ctr unpacks k3s's binaries into data/ first.
+if [ -e /etc/browser-k8s/egress/ca.crt ]; then
+	E=/etc/browser-k8s/egress
+	cp /etc/ssl/certs/ca-certificates.crt "$E/ca-bundle.crt"
+	if k3s ctr oci spec 2>>"$LOG" | "$DISK/bin/egress" spec -bundle "$E/ca-bundle.crt" > "$E/spec.json"; then
+		mkdir -p "$DATA/agent/etc/containerd/config-v3.toml.d"
+		cat > "$DATA/agent/etc/containerd/config-v3.toml.d/browser-k8s-egress.toml" <<-EOF
+			version = 3
+			[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+			  base_runtime_spec = "$E/spec.json"
+		EOF
+	else
+		echo "[boot] egress: Pods won't trust its CA (no base spec)" >>"$LOG"
+	fi
+fi
+
 # Everything below runs in the background so the page's exec() returns.
 # Agents have no admin kubeconfig of their own: the page copies the first
 # control-plane node's to $KCFG once it exists (src/k8s.ts).

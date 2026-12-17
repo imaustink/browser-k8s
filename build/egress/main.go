@@ -5,6 +5,7 @@
 //
 //	egress ca DIR                      make a CA (DIR/ca.crt, DIR/ca.key)
 //	egress serve -ca DIR [-addr IP] [-port 5556]
+//	egress spec -bundle FILE < default.json > spec.json
 //
 // serve answers every DNS query (A) with -addr, which k8s-boot binds on the
 // node's loopback, so the node and its Pods (routed through the node) reach
@@ -13,6 +14,10 @@
 // node trusts; on port 80 it takes plain HTTP. Either way it sends the
 // request as plain HTTP/1.1 over vsock to the page, which fetches it and
 // answers. The page's side is src/net/egress.ts.
+//
+// spec makes the OCI spec containerd starts every container from
+// (base_runtime_spec): containerd's default, plus the node's CA bundle (which
+// has the CA) mounted where images keep theirs, so Pods trust it too.
 package main
 
 import (
@@ -23,10 +28,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -45,7 +52,7 @@ import (
 func main() {
 	log.SetFlags(log.Ltime)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: egress ca DIR | egress serve -ca DIR [-addr IP] [-port N] [-dns ADDR]")
+		fmt.Fprintln(os.Stderr, "usage: egress ca DIR | egress serve -ca DIR [-addr IP] [-port N] [-dns ADDR] | egress spec -bundle FILE")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -66,9 +73,60 @@ func main() {
 		if err := serve(*caDir, *addr, uint32(*port), *dnsAddr); err != nil {
 			log.Fatal(err)
 		}
+	case "spec":
+		fs := flag.NewFlagSet("spec", flag.ExitOnError)
+		bundle := fs.String("bundle", "", "the CA bundle to mount (with the egress CA)")
+		fs.Parse(os.Args[2:])
+		if err := spec(*bundle, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
 	default:
 		log.Fatalf("unknown command %q", os.Args[1])
 	}
+}
+
+// --- Containers trust the CA ---------------------------------------------------
+
+// Where images keep their CA bundle: Debian, Ubuntu and Alpine; Fedora, RHEL
+// and Amazon Linux. A path an image doesn't have is made (empty) to mount on.
+var bundlePaths = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"}
+
+// Runtimes that bring their own roots instead of the system's: Node.js adds
+// these, Python's requests (and pip) uses them instead of certifi's.
+var bundleEnv = []string{"NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"}
+
+// spec reads an OCI runtime spec (k3s ctr oci spec) and writes it back with
+// bundle mounted read-only at bundlePaths, and bundleEnv pointing at it. A
+// Pod's own volume at one of those paths still wins: containerd drops a
+// base spec's mount where the container has one.
+func spec(bundle string, in io.Reader, out io.Writer) error {
+	if bundle == "" {
+		return errors.New("spec: -bundle is required")
+	}
+	var s map[string]any
+	if err := json.NewDecoder(in).Decode(&s); err != nil {
+		return fmt.Errorf("spec: reading the default spec: %w", err)
+	}
+	mounts, _ := s["mounts"].([]any)
+	for _, p := range bundlePaths {
+		mounts = append(mounts, map[string]any{
+			"destination": p, "type": "bind", "source": bundle,
+			"options": []string{"rbind", "ro", "nosuid", "nodev", "noexec"},
+		})
+	}
+	s["mounts"] = mounts
+	proc, ok := s["process"].(map[string]any)
+	if !ok {
+		return errors.New("spec: the default spec has no process")
+	}
+	env, _ := proc["env"].([]any)
+	for _, k := range bundleEnv {
+		env = append(env, k+"="+bundlePaths[0])
+	}
+	proc["env"] = env
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(s)
 }
 
 // --- The CA --------------------------------------------------------------------

@@ -27,6 +27,11 @@ describe("parseExercise", () => {
     fails("images:\n  - { nodes: [worker-1] }\n", /images\[0\]: expected a URL/);
   });
 
+  it("reads a static registry, and egress (on by default)", () => {
+    expect(parseExercise("title: x\n")).toMatchObject({ registry: undefined, egress: true });
+    expect(parseExercise("registry: registry/\negress: false\n")).toMatchObject({ registry: "registry/", egress: false });
+  });
+
   it("parses the example exercise", () => {
     const ex = parseExercise(readFileSync(new URL("../public/examples/scale-web.yaml", import.meta.url), "utf8"));
     expect(ex.title).toBe("Scale and expose a Deployment");

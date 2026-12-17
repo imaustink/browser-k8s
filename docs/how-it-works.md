@@ -125,11 +125,12 @@ controller, which only unkernel's SMP kernel has. The bundle carries the SMP
 kernel as a patch, applied when the kernel is loaded with `{ smp: true }`.
 Without that option `cpus: 2` silently boots one CPU and k3s fails.
 
-**No way out, a network between nodes.** Nothing leaves the tab: the guests
-have no NIC to the outside. Each gets a `tap0` device on 10.99.0.0/24 that
-the page bridges to the other nodes (section 4). k3s needs a default route to
-pick the node's address, so `k8s-boot` points one into `tap0` at an address
-nobody answers.
+**A network between nodes, and HTTP out through the page.** The guests have
+no NIC to the outside. Each gets a `tap0` device on 10.99.0.0/24 that the page
+bridges to the other nodes (section 4). k3s needs a default route to pick the
+node's address, so `k8s-boot` points one into `tap0` at an address nobody
+answers. The way out is HTTP(S) only, carried over vsock to the page's
+`fetch()` (section 5).
 
 **Memory.** Per node, 1–4 GiB (control-plane nodes at least 1.5 GiB), or up
 to 16 GiB where the wasm64 kernel runs. The bundled kernel is lowered to
@@ -156,7 +157,9 @@ after the guest comes up:
    (k3s is a multi-call binary).
 2. Creates `tap0` with the node's address, starts `tapbridge` on it, and adds
    the default route. (Run without an address, as `npm run test:boot` does,
-   it adds a dummy interface instead: one node, no network.)
+   it adds a dummy interface instead: one node, no network.) Then makes the
+   egress CA, starts `egress`, and writes `resolv.conf` and `registries.yaml`
+   (section 5).
 3. Mounts a tmpfs on `/var/lib/rancher/k3s`: the cluster lives in RAM and
    vanishes on reload, like everything else in the guest. (containerd's
    overlayfs snapshotter can't stack on the root's overlay anyway.)
@@ -242,7 +245,7 @@ deployed). A guest itself is up in about 2 s; the rest is k3s.
 
 ---
 
-## 5. Offline images
+## 5. Images, and the way out
 
 With no network, kubelet can't pull. k3s imports the tarballs on the k8s disk
 into containerd at start; they're pulled for `linux/arm64` with `crane` when
@@ -274,6 +277,50 @@ under containerd, so the page checks `navigator.storage.estimate()` first and
 gives no data disk when the stores might not fit (`storeBudget()` in k8s.ts). Without OPFS (a private window,
 a second tab) unkernel gives the disk in memory; without the disk at all,
 everything stays on the tmpfs as before.
+
+**The way out.** A page can't open sockets but can `fetch()`, so that's what
+the nodes get. `k8s-boot` starts [build/egress](../build/egress/) (Go) on each
+node:
+
+- It answers every DNS query (A) with 198.18.0.1, bound on the node's
+  loopback, and is the node's resolver, so CoreDNS forwards Pods' outside
+  names to it too and their connections reach it through the node. It listens
+  on the node's address, not a wildcard: from a wildcard socket its replies
+  to Pods would leave from the Pod network's gateway address, and CoreDNS
+  would drop them.
+- On port 443 it terminates TLS with a certificate for the name the client
+  asked for (SNI), minted from a CA made at boot. On port 80 it takes plain
+  HTTP.
+- It sends each request as plain HTTP/1.1 over vsock (port 5556), one
+  connection per request, with the original scheme in a header. The page
+  ([src/net/egress.ts](../src/net/egress.ts)) makes it with `fetch()` and
+  writes the response back, ending the body at the connection's close.
+
+The browser applies its usual rules: a site that doesn't send CORS headers is
+refused, and the node gets a 502 that says so. Headers outside the
+CORS-safelisted few make the browser ask the site first (preflight), which
+some sites that allow pages refuse (npm's registry for `npm-command`, PyPI
+for `Cache-Control`), so a refused request is tried once more without them.
+A page served over HTTPS can't fetch `http:` URLs, so it upgrades those.
+Cookies are never sent.
+
+The node trusts the CA (appended to its bundle). Pods trust it because
+containerd starts every container from a base spec (`base_runtime_spec`, set
+in a drop-in k3s's containerd config imports) that `egress spec` makes from
+containerd's default: the node's bundle mounted read-only at
+`/etc/ssl/certs/ca-certificates.crt` and `/etc/pki/tls/certs/ca-bundle.crt`,
+and `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` for runtimes that keep
+their own roots. A Pod's own volume at those paths wins.
+
+**A static registry.** No registry allows pages, so k3s's `registries.yaml`
+makes `registry.browser-k8s.internal` the mirror for Docker Hub, ghcr.io,
+quay.io, registry.k8s.io, gcr.io and public ECR. The page answers that name
+itself, from files: `<base>/<registry>/<repository>/manifests/<tag or
+sha256-HEX>` and `<base>/blobs/sha256-HEX`, written by `browser-k8s images
+registry` (containerd names the registry in `?ns=`). It sets the content type
+from the manifest's `mediaType` and computes the digest, as a registry would.
+A miss is a registry 404, and containerd falls back to the real registry,
+which gets the 502.
 
 The trick that removes the old `imagePullPolicy: Never` rule: **avoid
 `:latest` tags.** Kubernetes defaults the pull policy to `Always` for
@@ -324,7 +371,9 @@ in [spike/unkernel/](../spike/unkernel/). In short:
   gone on reload. Closing the tab is losing every node at once.
 - The nodes' network is carried by the page, several hops per frame: fine for
   the cluster's own traffic, slow for bulk transfers.
-- No registry; only the baked-in images run.
+- No registry reaches the page; images come from the k8s disk, image files
+  or a static registry. Out to the internet: HTTP(S) to sites that allow web
+  pages (CORS) only.
 - Persistent volumes (an add-on) live in the node's memory like the rest of
   the cluster, and are ReadWriteOnce only. No `hostPort` (the guest kernel
   has no iptables multiport match), and NetworkPolicies are stored but not

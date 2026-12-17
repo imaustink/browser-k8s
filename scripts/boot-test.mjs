@@ -156,10 +156,13 @@ try {
       throw e;
     });
     log(await must("kubectl logs fetcher | head -n 2"));
-    // HTTPS from a Pod: its image has its own CA bundle, without the node's egress CA.
-    await must("kubectl run tls --image=nginx:alpine --restart=Never --command -- curl -sS https://raw.githubusercontent.com/kubernetes/website/main/README.md");
-    await until("a Pod tried HTTPS", "kubectl get pod tls -o jsonpath='{.status.phase}' | grep -qE 'Succeeded|Failed'", 120);
-    log(`HTTPS from a Pod: ${(await sh("kubectl get pod tls -o jsonpath='{.status.phase}'; echo; kubectl logs tls | head -n 3")).out}`);
+    // HTTPS from a Pod: containerd mounts the node's CA bundle (with egress's CA) over the image's.
+    await must("kubectl run tls --image=nginx:alpine --restart=Never --command -- sh -c 'curl -sS https://raw.githubusercontent.com/kubernetes/website/main/README.md | head -n 2; echo NODE_EXTRA_CA_CERTS=$NODE_EXTRA_CA_CERTS'");
+    await until("a Pod fetched over HTTPS", "[ \"$(kubectl get pod tls -o jsonpath='{.status.phase}')\" = Succeeded ]", 120).catch(async (e) => {
+      log((await sh("kubectl get pod tls; kubectl logs tls; cat /etc/browser-k8s/egress/spec.json | head -c 600; ls /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d")).out);
+      throw e;
+    });
+    log(await must("kubectl logs tls"));
   }
   if (REG_IMAGE) {
     await must(`kubectl run reg --image=${REG_IMAGE} --restart=Never`);

@@ -7,6 +7,9 @@
 //     - images.tar                   # relative to the exercise; every node
 //     - url: big.tar                 # or only on some nodes
 //       nodes: [worker-1]
+//   registry: registry/              # optional: a static registry (browser-k8s images registry),
+//                                    # relative to the exercise; the nodes pull from it
+//   egress: false                    # optional: no way out through the page (default true)
 //   namespace: default               # optional: the default for every check
 //   setup:
 //     manifests:                     # applied with kubectl apply, in order
@@ -73,6 +76,10 @@ export interface Exercise {
   demo: boolean;
   /** Image files (browser-k8s images pack), URLs as written (relative to the exercise). */
   images: ImageDisk[];
+  /** A static registry's URL (browser-k8s images registry), as written (relative to the exercise). */
+  registry?: string;
+  /** HTTP(S) out through the page's fetch() (default true). */
+  egress: boolean;
   setup: { manifests: Manifest[]; run: string[]; ready: CheckSpec[]; timeout: number };
   validate: { label: string };
   checks: CheckSpec[];
@@ -221,6 +228,8 @@ export function parseExercise(text: string): Exercise {
     addons,
     demo: raw.demo === true,
     images,
+    registry: optStr(raw.registry, "registry"),
+    egress: raw.egress !== false,
     setup: {
       manifests,
       run: list(setup.run, "setup.run").map((r, i) => str(r, `setup.run[${i}]`)),
