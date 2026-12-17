@@ -23,7 +23,7 @@
 // Needs Node 18+. No other dependencies.
 
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, openSync, readSync, closeSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, openSync, readSync, closeSync, statSync, readFileSync, writeFileSync, mkdirSync, renameSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -165,7 +165,7 @@ async function resolve(reg, ref) {
   if (cfg.architecture && cfg.architecture !== PLATFORM.architecture) {
     throw new Error(`${ref.name}: a ${cfg.os}/${cfg.architecture} image; browser-k8s nodes are arm64`);
   }
-  return { digest, config, configDigest: manifest.config.digest, layers: manifest.layers };
+  return { digest, manifest: body, config, configDigest: manifest.config.digest, layers: manifest.layers };
 }
 
 // --- Tar ---------------------------------------------------------------------
@@ -293,6 +293,54 @@ async function pullImage(refText, path, log) {
   return { names: [repoTag], digest: img.digest };
 }
 
+/**
+ * Pull images for linux/arm64 into a static registry at `dir`, for egress
+ * (src/net/egress.ts) to serve to k3s as a registry mirror:
+ *   dir/<registry>/<repository>/manifests/<tag> and .../sha256-HEX (the image manifest)
+ *   dir/blobs/sha256-HEX (config and layers, shared between images)
+ * More images can be added to the same directory later.
+ */
+export async function registry(refs, dir, log = console.error) {
+  if (!refs.length) throw new Error("name at least one image (a reference like nginx:1.27)");
+  const blobs = join(dir, "blobs");
+  mkdirSync(blobs, { recursive: true });
+  const out = [];
+  for (const refText of refs) {
+    if (existsSync(refText)) throw new Error(`${refText}: registry takes image references, not files`);
+    const ref = parseRef(refText);
+    const reg = new Registry(ref.registry);
+    const img = await resolve(reg, ref);
+    const total = img.layers.reduce((n, l) => n + l.size, 0);
+    log(`pulling ${ref.name} (linux/arm64, ${img.layers.length} layers, ${(total / 2 ** 20).toFixed(1)} MiB)`);
+    const blobFile = (digest) => join(blobs, digest.replace(":", "-"));
+    if (!existsSync(blobFile(img.configDigest))) writeFileSync(blobFile(img.configDigest), img.config);
+    for (const layer of img.layers) {
+      if (existsSync(blobFile(layer.digest)) && statSync(blobFile(layer.digest)).size === layer.size) continue;
+      const res = await reg.get(`${ref.repo}/blobs/${layer.digest}`);
+      const tmp = `${blobFile(layer.digest)}.part`;
+      const hash = createHash("sha256");
+      const file = createWriteStream(tmp);
+      for await (const chunk of Readable.fromWeb(res.body)) {
+        hash.update(chunk);
+        if (!file.write(chunk)) await new Promise((r) => file.once("drain", r));
+      }
+      await new Promise((r, no) => file.end((e) => (e ? no(e) : r())));
+      if (`sha256:${hash.digest("hex")}` !== layer.digest) {
+        rmSync(tmp, { force: true });
+        throw new Error(`${ref.name}: a layer doesn't match its digest`);
+      }
+      renameSync(tmp, blobFile(layer.digest));
+    }
+    const manifests = join(dir, ref.registry, ref.repo, "manifests");
+    mkdirSync(manifests, { recursive: true });
+    writeFileSync(join(manifests, img.digest.replace(":", "-")), img.manifest);
+    if (ref.tag) writeFileSync(join(manifests, ref.tag), img.manifest);
+    out.push({ name: ref.name, digest: img.digest, size: total });
+  }
+  log(`wrote ${dir}: ${out.length} image${out.length === 1 ? "" : "s"}; serve it with your page and give the cluster its URL`);
+  return out;
+}
+
 /** The names a docker-archive or OCI archive gives its images (to list them). */
 export function archiveNames(path) {
   const members = readTar(path);
@@ -361,6 +409,9 @@ const USAGE = `browser-k8s images: package container images for a browser-k8s cl
 
   browser-k8s images pack IMAGE... -o FILE   pull (linux/arm64) or add images into FILE
   browser-k8s images ls FILE                 list the images in FILE
+  browser-k8s images registry IMAGE... -o DIR
+                                             pull images into a static registry: the
+                                             cluster pulls from it when a Pod needs one
 
 IMAGE is a reference (nginx:1.27, ghcr.io/acme/api:v3, ...@sha256:...) or an
 image archive (docker save, podman save, crane pull, an OCI archive). Serve
@@ -378,6 +429,12 @@ export async function main(argv) {
     if (o < 0 || !rest[o + 1]) throw new Error("pack: give the output file with -o FILE");
     const out = rest[o + 1];
     await pack(rest.filter((_, i) => i !== o && i !== o + 1), out);
+    return 0;
+  }
+  if (cmd === "registry") {
+    const o = rest.findIndex((a) => a === "-o" || a === "--out");
+    if (o < 0 || !rest[o + 1]) throw new Error("registry: give the output directory with -o DIR");
+    await registry(rest.filter((_, i) => i !== o && i !== o + 1), rest[o + 1]);
     return 0;
   }
   if (cmd === "ls") {

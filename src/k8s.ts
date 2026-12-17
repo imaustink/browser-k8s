@@ -1,3 +1,4 @@
+import { EGRESS_PORT, serveEgress, type EgressOptions } from "./net/egress";
 import { createKernel, loadKernelModule, type DiskState, type Pty } from "unkernel";
 import { formatAddons, MEMORY_MAX_MIB, type Addons, type Assets, type NodeRole, type NodeSpec } from "./config";
 import { FrameSwitch } from "./net/switch";
@@ -101,6 +102,16 @@ export interface BootOptions {
    * gives the disk in memory instead.
    */
   store?: boolean;
+  /**
+   * The nodes' way out (default true): their HTTP and HTTPS requests are made
+   * by the page with fetch(), so they reach the sites that allow it (CORS).
+   */
+  egress?: boolean;
+  /**
+   * A static registry's URL (browser-k8s images registry): the nodes pull
+   * images from it when a Pod needs one they don't have.
+   */
+  registry?: string;
 }
 
 /** An image disk: a URL (absolute, or relative to the page; another origin must allow CORS) and the nodes that get it. */
@@ -172,6 +183,14 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
         node.memoryMiB = guest.memoryMiB;
         if (!guest.vsock) throw new Error(`${node.name}: no vsock`);
         guest.vsock.listen(BRIDGE_PORT, (conn) => void network.attach(node.name, conn));
+        if (options.egress !== false) {
+          const egress: EgressOptions = {
+            registry: options.registry && new URL(options.registry, location.href).href,
+            upgradeHttp: location.protocol === "https:",
+            log: (msg) => console.debug(`[${node.name}]`, msg),
+          };
+          guest.vsock.listen(EGRESS_PORT, (conn) => void serveEgress(conn, egress));
+        }
 
         // A joining control-plane node waits for the one before it (etcd adds
         // one member at a time).
@@ -185,6 +204,8 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
           K8S_NODES: String(nodes.length),
           K8S_ETCD: servers.length > 1 ? "1" : "0",
           K8S_PORT: String(BRIDGE_PORT),
+          K8S_EGRESS: options.egress === false ? "0" : "1",
+          K8S_EGRESS_PORT: String(EGRESS_PORT),
           ...(options.demo === false ? { K8S_DEMO: "0" } : {}),
           ...(options.addons ? { K8S_ADDONS: formatAddons(options.addons) } : {}),
         };

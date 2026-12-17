@@ -425,6 +425,8 @@ async function main(): Promise<void> {
         addons: ex.addons,
         // The lab reads image files itself (Range requests): from another site they need CORS.
         images: ex.images.map((d) => ({ ...d, url: new URL(d.url, src.base ?? location.href).href })),
+        registry: ex.registry && new URL(ex.registry, src.base ?? location.href).href,
+        egress: ex.egress,
       },
     );
   } catch (e) {

@@ -44,7 +44,7 @@ tiny static server that adds the COOP/COEP headers the guest's CPUs need. See
 | Path                 | What it is                                                         |
 | -------------------- | ------------------------------------------------------------------ |
 | `index.html`, `src/` | The web frontend: launcher, unkernel nodes and the switch between them, terminals, Pod preview |
-| `build/`             | Builds the k8s disk (k3s + offline images), its guest scripts, and `tapbridge` (Go) |
+| `build/`             | Builds the k8s disk (k3s + offline images), its guest scripts, `tapbridge` and `egress` (Go) |
 | `scripts/`           | Asset setup (downloads the Debian image) and the tests             |
 | `server/`            | Zero-dep static server with COOP/COEP headers and Range requests   |
 | `exercise.html`, `src/exercise/`, `public/embed.js`, `packages/browser-k8s/` | Exercises for training sites: a lab with setup, a ready indicator and checks ([docs/exercises.md](docs/exercises.md)) |
@@ -208,7 +208,7 @@ the only one that imports their images, which keeps the workers' memory free.
   until the tab reloads.
 
 "External" here means the nodes' network inside the tab: nothing outside the
-page can reach it.
+page can reach it. The other way works, within limits: see "The internet".
 
 The cluster's shape lives in the URL, so a reload brings the same cluster back
 and a link shares it: `?nodes=cp:2:2048,w:2:1024` (each node `cp` or `w`,
@@ -262,8 +262,13 @@ ipset, which the guest kernel lacks), and ReadWriteMany volumes. LoadBalancer Se
 **Browsers.** See the note at the top: Chrome/Edge 137+ or Firefox 153+ on a
 desktop. Safari 26 and earlier are not supported.
 
-**No registry.** Nothing in the tab can reach the network, so the node cannot
-pull images. A few images are baked into the k8s disk and imported at boot:
+**The internet, as far as a web page can reach it.** The nodes' HTTP and
+HTTPS requests are made by the page, with `fetch()` (see "The internet"
+below), so they reach the sites that allow web pages to: GitHub's raw files,
+npm, PyPI. Registries and Linux package mirrors don't, so `docker pull`-style
+pulls from Docker Hub and `apk add` or `apt install` in a container fail.
+Images come from the k8s disk, your image files, or a static registry you
+serve. These are baked into the k8s disk and imported at boot:
 
 | Image                                  | Use                       |
 | -------------------------------------- | ------------------------- |
@@ -272,7 +277,7 @@ pull images. A few images are baked into the k8s disk and imported at boot:
 
 Use them by tag. Avoid `:latest` (and plain `nginx` or `busybox`, which mean
 `:latest`): Kubernetes' default pull policy for `:latest` is `Always`, which
-fails offline with `ErrImagePull`. Any other tag defaults to `IfNotPresent`
+fails with `ErrImagePull` (unless your static registry has that tag). Any other tag defaults to `IfNotPresent`
 and uses the local copy. For anything else, bring your own (see "Your own
 images" below).
 
@@ -327,6 +332,40 @@ stay in RAM and the terminal says why. A private window, or a second tab
 of the same cluster, gets the store in memory instead (as before). `?store=memory`
 keeps it in memory on purpose. The site's storage, in the browser's settings,
 is where to clear it.
+
+Or serve them as a **static registry**: the same images as files on any web
+server, which the nodes pull from only when a Pod needs them, like a real
+registry:
+
+```sh
+npx browser-k8s images registry redis:7.4-alpine ghcr.io/acme/api:v3 -o public/registry
+# then open http://localhost:5173/?registry=registry/
+```
+
+Every node's containerd uses it as a mirror for Docker Hub, ghcr.io, quay.io,
+registry.k8s.io, gcr.io and public ECR, so `image: redis:7.4-alpine` pulls
+from it. Layers several images share are stored once. A pulled image is in
+containerd's store, so it starts over at each boot like the rest.
+
+## The internet
+
+A page can't open sockets, but it can `fetch()`. Each node answers every DNS
+name with one address of its own, where a small program
+([build/egress](build/egress/)) takes the connection: it terminates TLS with a
+certificate from a CA made at boot, and passes the request, now plain HTTP,
+to the page, which makes it with `fetch()` and writes the response back. The
+node trusts that CA, and so do its Pods: containerd mounts the node's CA
+bundle over the image's (Debian, Alpine, Fedora paths) and sets
+`NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` for Node.js and Python.
+
+So `curl https://raw.githubusercontent.com/...` and `kubectl apply -f
+https://...` work, from the node or a Pod, and npm's registry and PyPI answer
+(packages and downloads). A site that doesn't allow web pages (no CORS
+headers) gets a 502 whose body says so. Headers a page may not send without
+the site's leave (npm's `npm-command`, pip's `Cache-Control`) are dropped
+when a site refuses them. Only HTTP and HTTPS, on ports 80 and 443; no other protocols. A
+page served over HTTPS makes plain-HTTP requests over HTTPS, since it can't
+fetch `http:` URLs. `?egress=off` turns it off.
 
 ## Adding an image to the k8s disk
 
