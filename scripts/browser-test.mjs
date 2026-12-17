@@ -57,11 +57,12 @@ const launchers = { chromium, firefox, webkit };
 const T0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0).padStart(4)}s]`, ...a);
 
-async function open(engine, { removeJspi = false, query = "", profile = false, quotaBytes = 0 } = {}) {
+async function open(engine, { removeJspi = false, query = "", profile = true, quotaBytes = 0 } = {}) {
   const opts = engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {};
-  // profile: a browser profile on disk, like a user's (storage quota from the
-  // disk); otherwise a fresh context, like a private window (Chromium's
-  // quota is then a share of the computer's memory).
+  // profile (the default): a browser profile on disk, like a user's, with a
+  // storage quota from the disk. Without one the context keeps its storage in
+  // memory, and headless Chromium then reports a quota (10 GiB) it doesn't
+  // honour: on a CI runner writes failed near 1 GiB in all.
   const browser = profile
     ? await launchers[engine].launchPersistentContext(mkdtempSync(join(tmpdir(), "browser-k8s-profile-")), { ...opts, viewport: { width: 1280, height: 900 } })
     : await launchers[engine].launch(opts);
@@ -442,7 +443,7 @@ const nodeSh = (page, i) => (cmd) =>
 async function images(engine) {
   // Needs dist/test-images.tar: browser-k8s images pack redis:7.4-alpine -o dist/test-images.tar
   const query = "?nodes=cp:2:2048,w:2:1024&images=test-images.tar&launch=1";
-  const { browser, page } = await open(engine, { query, profile: true });
+  const { browser, page } = await open(engine, { query });
   try {
     for (const round of ["first visit", "reload"]) {
       if (round === "reload") await page.reload();
