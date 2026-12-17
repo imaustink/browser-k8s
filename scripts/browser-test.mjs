@@ -526,8 +526,49 @@ async function imagesQuota(engine) {
   }
 }
 
+/**
+ * The way out: the nodes' HTTP(S) goes through the page's fetch(). A site
+ * that allows it (CORS) answers, one that doesn't gets a 502 that says why,
+ * and images come from a static registry (dist/test-registry: browser-k8s
+ * images registry nginx:1.27-alpine -o dist/test-registry).
+ */
+async function egress(engine) {
+  const { browser, page } = await open(engine, { query: "?nodes=cp:2:2048,w:2:1024&registry=test-registry/&launch=1" });
+  try {
+    await until("the cluster ready", async () => /^ready/.test((await page.textContent("#status")) ?? ""), 600);
+    const cp = nodeSh(page, 0);
+    const worker = nodeSh(page, 1);
+    const readme = await worker("curl -sS -m 60 https://raw.githubusercontent.com/kubernetes/website/main/README.md | head -n 1");
+    if (!/Kubernetes documentation/.test(readme)) throw new Error(`HTTPS to GitHub from worker-1:\n${readme}`);
+    log(`${engine}: egress: worker-1 fetched a file from GitHub over HTTPS`);
+    const npm = await cp("curl -sS -m 60 https://registry.npmjs.org/left-pad | head -c 200");
+    if (!/"name":\s*"left-pad"/.test(npm)) throw new Error(`npm's registry:\n${npm}`);
+    log(`${engine}: egress: npm's registry answers`);
+    const refused = await cp("curl -sS -m 60 -w '\\n%{http_code}' https://registry-1.docker.io/v2/");
+    if (!/CORS[\s\S]*\n502$/.test(refused)) throw new Error(`Docker Hub should get a 502 that says why:\n${refused}`);
+    log(`${engine}: egress: Docker Hub (no CORS): a 502 that says why`);
+    const applied = await cp("kubectl apply -f https://raw.githubusercontent.com/kubernetes/website/main/content/en/examples/admin/namespace-dev.yaml 2>&1");
+    if (!/created|unchanged/.test(applied)) throw new Error(`kubectl apply -f https://...:\n${applied}`);
+    log(`${engine}: egress: kubectl apply -f https://raw.githubusercontent.com/...: ${applied}`);
+    await cp("kubectl run reg --image=nginx:1.27-alpine --restart=Never --overrides='{\"spec\":{\"nodeName\":\"worker-1\"}}'");
+    await until("nginx:1.27-alpine from the static registry on worker-1", async () => (await cp("kubectl get pod reg -o jsonpath='{.status.phase}'")) === "Running", 300).catch(async (e) => {
+      log(await cp("kubectl describe pod reg | tail -n 15"));
+      throw e;
+    });
+    log(`${engine}: egress: worker-1 pulled nginx:1.27-alpine from the static registry`);
+    await cp("kubectl run fetcher --image=busybox:1.37 --restart=Never -- wget -qO- http://raw.githubusercontent.com/kubernetes/website/main/README.md");
+    await until("a Pod fetched over HTTP", async () => (await cp("kubectl get pod fetcher -o jsonpath='{.status.phase}'")) === "Succeeded", 120).catch(async (e) => {
+      log(await cp("kubectl logs fetcher; kubectl get pod fetcher -o wide"));
+      throw e;
+    });
+    log(`${engine}: egress: a Pod fetched from GitHub`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of engines) {
-  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images, "images-quota": imagesQuota };
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images, "images-quota": imagesQuota, egress };
   for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);
