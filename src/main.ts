@@ -448,7 +448,7 @@ async function main(): Promise<void> {
     say(
       firstPane.term,
       `\x1b[90m${inMemory.length === c.nodes.length ? "The nodes keep" : `${inMemory.map((n) => n.name).join(", ")} keep${inMemory.length === 1 ? "s" : ""}`} ` +
-        `their images in memory this time${why ? ` (${why})` : ""}: this browser didn't give them storage (a private window, or the cluster is open in another tab).\x1b[0m\n`,
+        `their images in memory this time: ${why ?? "this browser didn't give them storage (a private window, or the cluster is open in another tab)"}.\x1b[0m\n`,
     );
   }
   // Handy from the devtools console: `await k8s.nodes[0].guest.exec("kubectl", ["get", "nodes"])`.

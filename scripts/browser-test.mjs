@@ -36,6 +36,8 @@
 //     binaries on its data disk (OPFS), not in RAM, and the worker runs redis
 //     from the file; after a reload (which doesn't unmount anything) the
 //     image file isn't unpacked again and every Pod still runs;
+//   - images-quota: the same with the browser's storage quota faked at 1 GiB:
+//     the stores stay in RAM, the terminal says why, and redis still runs;
 //   - large: needs public/images/unkernel64.wasm (npm run setup) and an
 //     engine with shared memory64 (all three, as of WebKit 27): the launcher offers 16 GiB,
 //     and one 8 GiB node from a URL boots the wasm64 kernel, sees more than
@@ -43,6 +45,9 @@
 //
 // Browsers: `npx playwright-core install chromium firefox webkit`, or set
 // CHROME to a Chrome binary to use it instead of Playwright's Chromium.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright-core";
 
 const url = process.argv[2] ?? "http://localhost:8080/";
@@ -52,9 +57,20 @@ const launchers = { chromium, firefox, webkit };
 const T0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0).padStart(4)}s]`, ...a);
 
-async function open(engine, { removeJspi = false, query = "" } = {}) {
-  const browser = await launchers[engine].launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+async function open(engine, { removeJspi = false, query = "", profile = false, quotaBytes = 0 } = {}) {
+  const opts = engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {};
+  // profile: a browser profile on disk, like a user's (storage quota from the
+  // disk); otherwise a fresh context, like a private window (Chromium's
+  // quota is then a share of the computer's memory).
+  const browser = profile
+    ? await launchers[engine].launchPersistentContext(mkdtempSync(join(tmpdir(), "browser-k8s-profile-")), { ...opts, viewport: { width: 1280, height: 900 } })
+    : await launchers[engine].launch(opts);
+  const page = profile ? (browser.pages()[0] ?? (await browser.newPage())) : await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  if (quotaBytes) {
+    await page.addInitScript((q) => {
+      navigator.storage.estimate = async () => ({ quota: q, usage: 0 });
+    }, quotaBytes);
+  }
   if (removeJspi) {
     await page.addInitScript(() => {
       delete WebAssembly.Suspending;
@@ -69,6 +85,14 @@ async function open(engine, { removeJspi = false, query = "" } = {}) {
     } catch {} // the sandboxed preview frame has no storage
   });
   page.on("pageerror", (e) => log(`${engine}: page error: ${e.message}`));
+  // The host's own messages (unkernel's disks among them), for diagnose().
+  hostLog = [];
+  page.on("console", (m) => {
+    const t = m.text();
+    if (/\[host\]|disk|opfs|quota|storage|error/i.test(t)) hostLog.push(`${m.type()}: ${t}`.slice(0, 400));
+    if (hostLog.length > 200) hostLog.shift();
+  });
+  current = page;
   await page.goto(query ? new URL(query, url).href : url);
   return { browser, page };
 }
@@ -79,12 +103,40 @@ const termText = (page) =>
     [...document.querySelectorAll("#terminal .term-pane:not([hidden]) .xterm-rows > div")].map((d) => d.textContent).join("\n"),
   );
 
+let current = null;
+let hostLog = [];
+
+/** On a timeout: the host's messages, and each node's state, kernel messages about its disks and mounts. */
+async function diagnose() {
+  if (!current || current.isClosed()) return;
+  log(`host messages:\n${hostLog.slice(-40).join("\n") || "(none)"}`);
+  const nodes = await current.evaluate(async () => {
+    const out = [];
+    for (const n of window.k8s?.nodes ?? []) {
+      let r = "";
+      try {
+        const x = await Promise.race([
+          n.guest.exec("sh", ["-c", "dmesg | grep -iE 'ext4|wd[a-z]|i/o|error|oom|readonly|read-only' | tail -n 25; df -h /mnt/k8s-data /var/lib/rancher/k3s 2>&1; grep -E 'k8s-data|rancher' /proc/mounts"], { user: "root" }),
+          new Promise((_, no) => setTimeout(() => no(new Error("no answer in 20 s")), 20000)),
+        ]);
+        r = `${x.stdout}${x.stderr}`;
+      } catch (e) {
+        r = `(${e.message})`;
+      }
+      out.push(`--- ${n.name} (${n.state ?? "?"}): disks ${JSON.stringify(n.guest?.disks ?? null)}\n${r}`);
+    }
+    return out.join("\n");
+  }).catch((e) => `(no node state: ${e.message})`);
+  log(`nodes:\n${nodes}`);
+}
+
 async function until(what, pred, seconds) {
   const start = Date.now();
   while ((Date.now() - start) / 1000 < seconds) {
     if (await pred()) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
+  await diagnose().catch(() => {});
   throw new Error(`${what}: timed out after ${seconds} s`);
 }
 
@@ -390,7 +442,7 @@ const nodeSh = (page, i) => (cmd) =>
 async function images(engine) {
   // Needs dist/test-images.tar: browser-k8s images pack redis:7.4-alpine -o dist/test-images.tar
   const query = "?nodes=cp:2:2048,w:2:1024&images=test-images.tar&launch=1";
-  const { browser, page } = await open(engine, { query });
+  const { browser, page } = await open(engine, { query, profile: true });
   try {
     for (const round of ["first visit", "reload"]) {
       if (round === "reload") await page.reload();
@@ -453,8 +505,28 @@ async function refuses(engine) {
 }
 
 let failed = 0;
+/** A browser whose storage can't hold the nodes' stores: they stay in RAM, the terminal says why, and the images still run. */
+async function imagesQuota(engine) {
+  const query = "?nodes=cp:2:2048,w:2:1024&images=test-images.tar&launch=1";
+  const { browser, page } = await open(engine, { query, quotaBytes: 2 ** 30 });
+  try {
+    await until("the cluster ready", async () => /^ready/.test((await page.textContent("#status")) ?? ""), 600);
+    for (const i of [0, 1]) {
+      const store = await nodeSh(page, i)("findmnt -no FSTYPE --target /var/lib/rancher/k3s/agent/containerd");
+      if (store !== "tmpfs") throw new Error(`node ${i}: containerd's store should be in RAM, is on ${store}`);
+    }
+    await until("the terminal says why", async () => /of storage and 2 nodes need/.test(await termText(page)), 30);
+    const sh = nodeSh(page, 0);
+    await sh("kubectl run mine --image=redis:7.4-alpine --restart=Never --overrides='{\"spec\":{\"nodeName\":\"worker-1\"}}'");
+    await until("redis from the image file on worker-1", async () => (await sh("kubectl get pod mine -o jsonpath='{.status.phase}'")) === "Running", 180);
+    log(`${engine}: images-quota: 1 GiB of storage: the stores stay in RAM, the terminal says so, redis runs`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of engines) {
-  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images };
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images, "images-quota": imagesQuota };
   for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);

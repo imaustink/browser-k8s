@@ -28,6 +28,8 @@ export interface ClusterNode {
   state: NodeState;
   /** Set once the VM is up. */
   guest?: Guest;
+  /** Why the node has no data disk though one was asked for (the browser's storage is too small). */
+  storeNotice?: string;
 }
 
 export interface Cluster {
@@ -121,7 +123,19 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
     const unknown = (disk.nodes ?? []).filter((name) => !nodes.some((n) => n.name === name));
     if (unknown.length) throw new Error(`images: ${disk.url} names ${unknown.join(", ")}, not in this cluster (${nodes.map((n) => n.name).join(", ")})`);
   }
-  const template = options.store === false ? undefined : await dataTemplate(files.dataTemplateUrl);
+  let template = options.store === false ? undefined : await dataTemplate(files.dataTemplateUrl);
+  if (template) {
+    // A write the browser refuses (over its quota) is an I/O error in the
+    // guest, and ext4 goes read-only under containerd: if the stores might
+    // not fit, keep them in RAM. Private windows get a small quota (Chromium:
+    // a share of the computer's memory).
+    const short = await storageShortfall(nodes, options.images ?? []);
+    if (short) {
+      template = undefined;
+      for (const n of nodes) n.storeNotice = short;
+      console.warn(`browser-k8s: ${short}; the nodes keep their images in memory`);
+    }
+  }
 
   events.onStatus("downloading kernel…");
   const kernel = await loadKernel(files, nodes, events);
@@ -214,10 +228,46 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
  * unkernel's reason. Undefined when the node has no data disk.
  */
 export function storeState(node: ClusterNode): { persistent: boolean; notice?: string } | undefined {
+  if (node.storeNotice) return { persistent: false, notice: node.storeNotice };
   const guest = node.guest;
   if (!guest || !("disks" in guest)) return undefined;
   const d = (guest.disks as readonly DiskState[]).find((x) => x.kind === "data" || x.store !== undefined);
   return d && { persistent: d.persistent, notice: d.notice };
+}
+
+/**
+ * What a node's store may take on the data disk: k3s's binaries (about 250
+ * MiB), the built-in images unpacked, containers' files, and each image file
+ * three times (unpacked, in containerd's content store, and as snapshots).
+ */
+export function storeBudget(imageBytes: number): number {
+  return 1536 * 2 ** 20 + 3 * imageBytes;
+}
+
+/** Why the browser's storage can't hold every node's store, or "" if it can (or doesn't say). */
+async function storageShortfall(nodes: ClusterNode[], images: ImageDisk[]): Promise<string> {
+  let quota: number | undefined;
+  try {
+    quota = (await navigator.storage.estimate()).quota;
+  } catch {
+    return "";
+  }
+  if (!quota) return "";
+  const sizes = await Promise.all(images.map((d) => imageSize(new URL(d.url, location.href).href)));
+  const need = nodes.reduce((sum, n) => sum + storeBudget(images.reduce((s, d, i) => s + (!d.nodes || d.nodes.includes(n.name) ? sizes[i] : 0), 0)), 0);
+  if (quota >= need) return "";
+  const gib = (b: number) => `${(b / 2 ** 30).toFixed(1)} GiB`;
+  return `the browser gives this site ${gib(quota)} of storage and ${nodes.length === 1 ? "the node needs" : `${nodes.length} nodes need`} about ${gib(need)}`;
+}
+
+/** An image file's size (a HEAD request), or 0 if the server doesn't say. */
+async function imageSize(url: string): Promise<number> {
+  try {
+    const r = await fetch(url, { method: "HEAD" });
+    return Number(r.headers.get("content-length")) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** The data disk's template, or nothing (then containerd's store stays in RAM, as k8s-boot falls back to). */

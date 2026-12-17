@@ -320,7 +320,10 @@ disk in the browser's origin private file system (OPFS), so a node's tmpfs
 holds a few MiB instead of hundreds. The unpacked image files are kept
 between visits, per node name, so a file is downloaded and unpacked only
 once; containerd's store starts over at every boot (a reload doesn't unmount
-the disk, so it can't be trusted afterwards). A private window, or a second tab
+the disk, so it can't be trusted afterwards). If the browser's storage quota
+is too small for every node's store (about 1.5 GiB a node, plus three times
+its image files; Chromium's private windows get a share of RAM), the stores
+stay in RAM and the terminal says why. A private window, or a second tab
 of the same cluster, gets the store in memory instead (as before). `?store=memory`
 keeps it in memory on purpose. The site's storage, in the browser's settings,
 is where to clear it.

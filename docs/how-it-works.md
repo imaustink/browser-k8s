@@ -268,7 +268,10 @@ archives are kept between visits (synced before they're marked done): a
 reload kills the VM without unmounting, so data still in the guest's page
 cache is lost, and containerd would trust a half-written snapshot (seen in
 testing as crashing containers after a reload). containerd's store and k3s's
-binaries start over at every boot, still on the disk. Without OPFS (a private window,
+binaries start over at every boot, still on the disk. A write over the
+browser's quota reaches the guest as an I/O error and ext4 turns read-only
+under containerd, so the page checks `navigator.storage.estimate()` first and
+gives no data disk when the stores might not fit (`storeBudget()` in k8s.ts). Without OPFS (a private window,
 a second tab) unkernel gives the disk in memory; without the disk at all,
 everything stays on the tmpfs as before.
 

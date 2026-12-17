@@ -63,7 +63,7 @@ jobs:
           - { name: "app, Chromium, Gateway API and storage on one node", browsers: chromium, serve: true, run: "npm run test:browser -- http://localhost:8080/ chromium addons-single" }
           # Your images: a file packed from Docker Hub (the CLI), on a control
           # plane and a worker, with containerd's store on OPFS, and a reload.
-          - { name: "app, Chromium, your images", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ chromium images" }
+          - { name: "app, Chromium, your images", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ chromium images,images-quota" }
           - { name: "app, Firefox, your images", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ firefox images" }
           # The exercise component, on another site (it serves itself).
           - { name: "exercise, Chromium inline, lab first", browsers: chromium, run: "npm run test:exercise -- chromium" }
