@@ -37,6 +37,8 @@ interface Source {
   files: Record<string, string>;
   /** Fetch a manifest the exercise names by URL. */
   fetchFile(url: string): Promise<string>;
+  /** What the exercise's relative URLs resolve against (its image files are fetched here, directly). */
+  base?: string;
 }
 
 async function fromHash(): Promise<Source | null> {
@@ -57,7 +59,7 @@ async function fromQuery(): Promise<Source | null> {
     if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
     return r.text();
   };
-  return { yaml: await get(base.href), files: {}, fetchFile: get };
+  return { yaml: await get(base.href), files: {}, fetchFile: get, base: base.href };
 }
 
 function fromParent(): Promise<Source> {
@@ -66,10 +68,11 @@ function fromParent(): Promise<Source> {
   return new Promise((resolve) => {
     window.addEventListener("message", (e) => {
       if (e.source !== window.parent) return;
-      const d = e.data as { type?: string; yaml?: string; id?: number; ok?: boolean; text?: string; error?: string };
+      const d = e.data as { type?: string; yaml?: string; base?: string; id?: number; ok?: boolean; text?: string; error?: string };
       if (d?.type === "k8s-exercise/config" && typeof d.yaml === "string") {
         resolve({
           yaml: d.yaml,
+          base: typeof d.base === "string" ? d.base : undefined,
           files: {},
           fetchFile: (url) =>
             new Promise((res, rej) => {
@@ -417,7 +420,12 @@ async function main(): Promise<void> {
           if (pane) terminals.update(pane, node);
         },
       },
-      { demo: ex.demo, addons: ex.addons },
+      {
+        demo: ex.demo,
+        addons: ex.addons,
+        // The lab reads image files itself (Range requests): from another site they need CORS.
+        images: ex.images.map((d) => ({ ...d, url: new URL(d.url, src.base ?? location.href).href })),
+      },
     );
   } catch (e) {
     return fail(steps.has("boot") && steps.get("boot")!.el.dataset.state === "active" ? "boot" : "download", e instanceof Error ? e.message : String(e));

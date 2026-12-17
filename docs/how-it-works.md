@@ -249,6 +249,32 @@ into containerd at start; they're pulled for `linux/arm64` with `crane` when
 the disk is built. The set: `nginx:alpine`, `busybox:1.37`, and the pause and
 CoreDNS images k3s itself needs.
 
+**Your images** come on their own disks: files made by `browser-k8s images pack`
+(the npm package's CLI, [packages/browser-k8s/cli.mjs](../packages/browser-k8s/cli.mjs)),
+which pulls the references for arm64 with no Docker and writes a plain tar
+whose first member is a list (`browser-k8s-images.txt`), then a docker-archive
+per image. The page attaches each as another read-only HTTP disk, on every
+node or the ones the config names. `k8s-boot` recognises them by their first
+22 bytes, unpacks the archives with `tar --seek` (reading only what it needs)
+next to containerd's store, and links them where k3s imports from.
+
+**containerd's store isn't in RAM.** Each node also gets a data disk in the
+browser's OPFS (unkernel's `{ kind: "data", backend: "opfs" }`, named
+`browser-k8s-<node>`), seeded from a 46 KB template of an empty 16 GiB ext4
+labelled `k8sdata` (`build/make-data-template.mjs`, sparse). `k8s-boot`
+bind-mounts it over containerd's directory and k3s's unpacked binaries, so the
+node's tmpfs drops from about 260 MiB to 6. Only the unpacked image
+archives are kept between visits (synced before they're marked done): a
+reload kills the VM without unmounting, so data still in the guest's page
+cache is lost, and containerd would trust a half-written snapshot (seen in
+testing as crashing containers after a reload). containerd's store and k3s's
+binaries start over at every boot, still on the disk. A write over the
+browser's quota reaches the guest as an I/O error and ext4 turns read-only
+under containerd, so the page checks `navigator.storage.estimate()` first and
+gives no data disk when the stores might not fit (`storeBudget()` in k8s.ts). Without OPFS (a private window,
+a second tab) unkernel gives the disk in memory; without the disk at all,
+everything stays on the tmpfs as before.
+
 The trick that removes the old `imagePullPolicy: Never` rule: **avoid
 `:latest` tags.** Kubernetes defaults the pull policy to `Always` for
 `:latest` (and for untagged references) and to `IfNotPresent` for anything

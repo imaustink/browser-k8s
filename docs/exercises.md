@@ -42,6 +42,7 @@ addons: [ingress, storage]       # optional; any of loadbalancer, ingress, gatew
                                  # Traefik, which needs the load balancer, so they turn it
                                  # on), metrics, storage. See the README.
 namespace: default               # optional; the default namespace for every check
+images: [images.tar]             # optional; your images (see Images below)
 
 setup:
   manifests:                     # applied in order with kubectl apply
@@ -105,10 +106,46 @@ Checks run as root on a node, through the same `kubectl` the learner uses, so
 
 ### Images
 
-There is no registry and no network outside the cluster. Pods can use only
-the images on the k8s disk: `nginx:alpine` and `busybox:1.37`, plus whatever
-the disk was built with (`EXTRA_IMAGES`, see [Adding an image](../README.md#adding-an-image)).
-Use `imagePullPolicy: IfNotPresent` (the default for a tag that isn't `latest`).
+There is no registry and no network outside the cluster. Out of the box, Pods
+can use the images on the k8s disk: `nginx:alpine` and `busybox:1.37`.
+
+For your own, package them into one file with the npm package's command and
+serve it next to the exercise:
+
+```sh
+npx browser-k8s images pack redis:7.4-alpine ghcr.io/acme/api:v3 ./my-app.tar -o images.tar
+npx browser-k8s images ls images.tar
+```
+
+It pulls each reference for `linux/arm64` (the nodes' platform; an image with
+no arm64 build is refused), with no Docker. A `.tar` argument is an image you
+already have: from `docker save`, `podman save`, `crane pull`, or
+`ferry image build --export` (built for arm64). Private registries: log in
+with `docker login`, or set `BROWSER_K8S_AUTH="host=user:token"`.
+
+Then name the file in the exercise:
+
+```yaml
+images:
+  - images.tar                   # relative to the exercise; every node gets it
+  - url: big.tar                 # or only some nodes
+    nodes: [worker-1]
+```
+
+Each node imports its images at boot, before Kubernetes runs anything, so
+`image: redis:7.4-alpine` just works. The images go to the node's store on
+the learner's disk (the browser's origin private file system), not its
+memory. The unpacked file stays there for the next visit, so it is read and
+unpacked only once.
+In a private window, or in a second tab of the same cluster, the store is in
+memory instead.
+
+Use a tag other than `latest`: Kubernetes always pulls `:latest` (the pull
+policy `Always`), which fails offline. Any other tag uses the local copy.
+
+The lab reads the file itself, in ranges, from the exercise's site: if that
+isn't the lab's own origin, serve it with `Access-Control-Allow-Origin` (GitHub
+Pages does).
 
 ## The element
 

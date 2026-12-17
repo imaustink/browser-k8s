@@ -57,6 +57,24 @@ Checks: a resource `exists`, a `rollout` finished, `pods` are Ready, a
 command (`run`). The full format is in
 [docs/exercises.md](https://github.com/imaustink/browser-k8s/blob/main/docs/exercises.md).
 
+## Your own images
+
+The cluster can't reach a registry, so its images come in a file you serve
+next to the exercise. The package's command makes it, with no Docker:
+
+```sh
+npx browser-k8s images pack redis:7.4-alpine ghcr.io/acme/api:v3 ./my-app.tar -o images.tar
+```
+
+```yaml
+images: [images.tar]       # in the exercise; or { url, nodes: [worker-1] }
+```
+
+Each node imports them at boot (pulled for `linux/arm64`), keeps them on the
+learner's disk rather than in memory, and `image: redis:7.4-alpine` just
+works. Details in
+[docs/exercises.md](https://github.com/imaustink/browser-k8s/blob/main/docs/exercises.md#images).
+
 ## Attributes, events and methods
 
 | Attribute | |

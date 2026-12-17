@@ -5,6 +5,7 @@ dist/
 # (k8s.ext4, npm run build:disk). Large build artifacts, not source.
 public/images/*.erofs
 public/images/*.ext4
+public/images/*.kws.gz
 # The wasm64 kernel (nodes past 4 GiB): from this repo's kernel64 release (npm run setup).
 public/images/unkernel64.wasm*
 build/.cache/

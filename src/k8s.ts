@@ -1,4 +1,4 @@
-import { createKernel, loadKernelModule, type Pty } from "unkernel";
+import { createKernel, loadKernelModule, type DiskState, type Pty } from "unkernel";
 import { formatAddons, MEMORY_MAX_MIB, type Addons, type Assets, type NodeRole, type NodeSpec } from "./config";
 import { FrameSwitch } from "./net/switch";
 
@@ -28,6 +28,8 @@ export interface ClusterNode {
   state: NodeState;
   /** Set once the VM is up. */
   guest?: Guest;
+  /** Why the node has no data disk though one was asked for (the browser's storage is too small). */
+  storeNotice?: string;
 }
 
 export interface Cluster {
@@ -90,13 +92,50 @@ export interface BootOptions {
   demo?: boolean;
   /** Optional components (config.ts); none by default. */
   addons?: Addons;
+  /** Your images: files made by `browser-k8s images pack`, each for every node or the named ones. */
+  images?: ImageDisk[];
+  /**
+   * Keep containerd's store (the images) on a data disk in the browser's
+   * OPFS, on the user's disk, rather than in the node's RAM (default true).
+   * Where OPFS isn't available (a private window, a second tab) unkernel
+   * gives the disk in memory instead.
+   */
+  store?: boolean;
 }
+
+/** An image disk: a URL (absolute, or relative to the page; another origin must allow CORS) and the nodes that get it. */
+export interface ImageDisk {
+  url: string;
+  /** Node names (control-plane-1, worker-2, ...); default every node. */
+  nodes?: string[];
+}
+
+/** The data disk's format: a new version starts every node's store over. */
+const DATA_DISK_VERSION = "v1";
 
 export async function bootCluster(specs: NodeSpec[], files: Assets, events: BootEvents, options: BootOptions = {}): Promise<Cluster> {
   const nodes = planNodes(specs);
   const network = new FrameSwitch();
   const servers = nodes.filter((n) => n.role === "server");
   const first = nodes[0];
+
+  for (const disk of options.images ?? []) {
+    const unknown = (disk.nodes ?? []).filter((name) => !nodes.some((n) => n.name === name));
+    if (unknown.length) throw new Error(`images: ${disk.url} names ${unknown.join(", ")}, not in this cluster (${nodes.map((n) => n.name).join(", ")})`);
+  }
+  let template = options.store === false ? undefined : await dataTemplate(files.dataTemplateUrl);
+  if (template) {
+    // A write the browser refuses (over its quota) is an I/O error in the
+    // guest, and ext4 goes read-only under containerd: if the stores might
+    // not fit, keep them in RAM. Private windows get a small quota (Chromium:
+    // a share of the computer's memory).
+    const short = await storageShortfall(nodes, options.images ?? []);
+    if (short) {
+      template = undefined;
+      for (const n of nodes) n.storeNotice = short;
+      console.warn(`browser-k8s: ${short}; the nodes keep their images in memory`);
+    }
+  }
 
   events.onStatus("downloading kernel…");
   const kernel = await loadKernel(files, nodes, events);
@@ -116,7 +155,14 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
           // GitHub Pages' edge nodes disagree on ETags, so check ranges by size
           // only; the URLs carry a content hash instead (config.ts).
           distro: { kind: "http", url: files.distroUrl, readOnly: true, ignoreValidator: true },
-          disks: [{ kind: "http", url: files.diskUrl, readOnly: true, ignoreValidator: true, prefetch: false }],
+          disks: [
+            { kind: "http", url: files.diskUrl, readOnly: true, ignoreValidator: true, prefetch: false },
+            // k8s-boot finds image disks by their first member's name, so their order doesn't matter.
+            ...(options.images ?? [])
+              .filter((d) => !d.nodes || d.nodes.includes(node.name))
+              .map((d) => ({ kind: "http" as const, url: new URL(d.url, location.href).href, readOnly: true, ignoreValidator: true, prefetch: false as const })),
+            ...(template ? [{ kind: "data" as const, backend: "opfs" as const, template, name: `browser-k8s-${node.name}`, version: DATA_DISK_VERSION }] : []),
+          ],
           log: (msg) => console.debug(`[${node.name}]`, msg),
         });
         // The guest's console carries the kernel log and init's output; keep it
@@ -174,6 +220,66 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
     },
     httpGet: (url, timeoutMs = 5000) => httpGet(firstGuest, url, timeoutMs),
   };
+}
+
+/**
+ * Where a node keeps containerd's store: persistent (the user's disk, OPFS)
+ * or not (in memory: a private window, or another tab has the disk), with
+ * unkernel's reason. Undefined when the node has no data disk.
+ */
+export function storeState(node: ClusterNode): { persistent: boolean; notice?: string } | undefined {
+  if (node.storeNotice) return { persistent: false, notice: node.storeNotice };
+  const guest = node.guest;
+  if (!guest || !("disks" in guest)) return undefined;
+  const d = (guest.disks as readonly DiskState[]).find((x) => x.kind === "data" || x.store !== undefined);
+  return d && { persistent: d.persistent, notice: d.notice };
+}
+
+/**
+ * What a node's store may take on the data disk: k3s's binaries (about 250
+ * MiB), the built-in images unpacked, containers' files, and each image file
+ * three times (unpacked, in containerd's content store, and as snapshots).
+ */
+export function storeBudget(imageBytes: number): number {
+  return 1536 * 2 ** 20 + 3 * imageBytes;
+}
+
+/** Why the browser's storage can't hold every node's store, or "" if it can (or doesn't say). */
+async function storageShortfall(nodes: ClusterNode[], images: ImageDisk[]): Promise<string> {
+  let quota: number | undefined;
+  try {
+    quota = (await navigator.storage.estimate()).quota;
+  } catch {
+    return "";
+  }
+  if (!quota) return "";
+  const sizes = await Promise.all(images.map((d) => imageSize(new URL(d.url, location.href).href)));
+  const need = nodes.reduce((sum, n) => sum + storeBudget(images.reduce((s, d, i) => s + (!d.nodes || d.nodes.includes(n.name) ? sizes[i] : 0), 0)), 0);
+  if (quota >= need) return "";
+  const gib = (b: number) => `${(b / 2 ** 30).toFixed(1)} GiB`;
+  return `the browser gives this site ${gib(quota)} of storage and ${nodes.length === 1 ? "the node needs" : `${nodes.length} nodes need`} about ${gib(need)}`;
+}
+
+/** An image file's size (a HEAD request), or 0 if the server doesn't say. */
+async function imageSize(url: string): Promise<number> {
+  try {
+    const r = await fetch(url, { method: "HEAD" });
+    return Number(r.headers.get("content-length")) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The data disk's template, or nothing (then containerd's store stays in RAM, as k8s-boot falls back to). */
+async function dataTemplate(url: string): Promise<Uint8Array | undefined> {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (err) {
+    console.warn(`browser-k8s: no data disk template (${url}); images stay in the nodes' memory`, err);
+    return undefined;
+  }
 }
 
 /**

@@ -3,6 +3,10 @@
 //   title: Scale the web Deployment
 //   nodes: cp:2:2048,w:2:1024        # optional: the launcher's format; default one node
 //   addons: [ingress, storage]       # optional: loadbalancer, ingress, gateway, metrics, storage
+//   images:                          # optional: files made by `browser-k8s images pack`
+//     - images.tar                   # relative to the exercise; every node
+//     - url: big.tar                 # or only on some nodes
+//       nodes: [worker-1]
 //   namespace: default               # optional: the default for every check
 //   setup:
 //     manifests:                     # applied with kubectl apply, in order
@@ -36,6 +40,7 @@
 import { parse as parseYaml } from "yaml";
 import { ADDONS, NO_ADDONS, parseAddons, parseNodes } from "../config";
 import type { Addons, NodeSpec } from "../config";
+import type { ImageDisk } from "../k8s";
 
 export type Check =
   | { kind: "exists"; resource: string }
@@ -66,6 +71,8 @@ export interface Exercise {
   addons: Addons;
   /** Deploy browser-k8s's own nginx demo too (default false). */
   demo: boolean;
+  /** Image files (browser-k8s images pack), URLs as written (relative to the exercise). */
+  images: ImageDisk[];
   setup: { manifests: Manifest[]; run: string[]; ready: CheckSpec[]; timeout: number };
   validate: { label: string };
   checks: CheckSpec[];
@@ -190,6 +197,14 @@ export function parseExercise(text: string): Exercise {
     if (parsed.unknown !== undefined) throw new ConfigError(`addons: unknown add-on "${parsed.unknown}" (use ${ADDONS.map((d) => d.name).join(", ")})`);
     addons = parsed.addons;
   }
+  const images = list(raw.images, "images").map((d, i): ImageDisk => {
+    if (typeof d === "string" && d.trim()) return { url: d.trim() };
+    if (isObj(d) && d.url != null) {
+      const nodes = d.nodes == null ? undefined : typeof d.nodes === "string" ? d.nodes.split(",").map((n) => n.trim()) : list(d.nodes, `images[${i}].nodes`).map((n, j) => str(n, `images[${i}].nodes[${j}]`));
+      return { url: str(d.url, `images[${i}].url`), nodes };
+    }
+    throw new ConfigError(`images[${i}]: expected a URL or { url, nodes }`);
+  });
   const setup = isObj(raw.setup) ? raw.setup : {};
   const manifests = list(setup.manifests, "setup.manifests").map((m, i): Manifest => {
     if (typeof m === "string") return m;
@@ -205,6 +220,7 @@ export function parseExercise(text: string): Exercise {
     nodes,
     addons,
     demo: raw.demo === true,
+    images,
     setup: {
       manifests,
       run: list(setup.run, "setup.run").map((r, i) => str(r, `setup.run[${i}]`)),

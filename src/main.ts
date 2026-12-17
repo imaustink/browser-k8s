@@ -12,6 +12,7 @@ import {
   fmtMiB,
   formatNodes,
   hostInfo,
+  imageOptions,
   initialCluster,
   LARGE_MEMORY_MAX_MIB,
   MAX_NODES,
@@ -23,7 +24,7 @@ import {
   type NodeRole,
   type NodeSpec,
 } from "./config";
-import { bootCluster, planNodes, type Cluster } from "./k8s";
+import { bootCluster, planNodes, storeState, type Cluster } from "./k8s";
 import { detectSupport } from "./support";
 import { Telemetry } from "./telemetry";
 import { say, TerminalPanes } from "./terminals";
@@ -58,7 +59,9 @@ function urlFor(nodes: NodeSpec[], addons: Addons, launch: boolean): string {
   // Built by hand so the node list stays readable (cp:2:2048, not cp%3A2%3A2048).
   const url = new URL(window.location.href);
   const extra = formatAddons(addons);
-  url.search = `?nodes=${formatNodes(nodes)}${extra ? `&addons=${extra}` : ""}${launch ? "&launch=1" : ""}`;
+  // ?images= and ?store= aren't set here, only carried along.
+  const keep = ["images", "store"].map((k) => [k, url.searchParams.get(k)]).filter(([, v]) => v);
+  url.search = `?nodes=${formatNodes(nodes)}${extra ? `&addons=${extra}` : ""}${keep.map(([k, v]) => `&${k}=${v}`).join("")}${launch ? "&launch=1" : ""}`;
   return url.href;
 }
 
@@ -423,7 +426,7 @@ async function main(): Promise<void> {
           if (cluster) setStatus(clusterStatus(cluster));
         },
       },
-      { addons },
+      { addons, images: imageOptions().images.map((url) => ({ url })), store: imageOptions().store },
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -437,6 +440,16 @@ async function main(): Promise<void> {
     if (n.memoryMiB < n.requestedMiB) {
       say(firstPane.term, `\x1b[33mThe browser could not reserve ${n.requestedMiB} MiB for ${n.name}; it runs with ${n.memoryMiB} MiB.\x1b[0m\n`);
     }
+  }
+  // The nodes' image stores: on the user's disk (OPFS), unless the browser refused it.
+  const inMemory = c.nodes.filter((n) => storeState(n)?.persistent === false);
+  if (inMemory.length) {
+    const why = storeState(inMemory[0])?.notice;
+    say(
+      firstPane.term,
+      `\x1b[90m${inMemory.length === c.nodes.length ? "The nodes keep" : `${inMemory.map((n) => n.name).join(", ")} keep${inMemory.length === 1 ? "s" : ""}`} ` +
+        `their images in memory this time: ${why ?? "this browser didn't give them storage (a private window, or the cluster is open in another tab)"}.\x1b[0m\n`,
+    );
   }
   // Handy from the devtools console: `await k8s.nodes[0].guest.exec("kubectl", ["get", "nodes"])`.
   (window as unknown as { k8s: Cluster }).k8s = c;
