@@ -20,7 +20,9 @@
  *
  * Attributes: src (the exercise, a YAML file, relative to this page), height
  * (default 560px), lab (the lab page, default exercise.html next to this
- * script; in the npm package, the hosted lab). Manifests the exercise names
+ * script; in the npm package, the hosted lab), relay (a relay's URL,
+ * relative to this page: browser-k8s relay, which lets the cluster reach any
+ * site and pull images live). Manifests the exercise names
  * by URL are fetched here, relative to the exercise, so they need no CORS.
  *
  * Events (on the element, with the lab's message as detail):
@@ -68,7 +70,10 @@
       // cross-origin-isolated: so the lab is isolated inline when this page is.
       frame.allow = "cross-origin-isolated; clipboard-read; clipboard-write";
       frame.style.height = /^\d+$/.test(this.getAttribute("height") || "") ? this.getAttribute("height") + "px" : this.getAttribute("height") || "560px";
-      frame.src = this.getAttribute("lab") || defaultLab;
+      const lab = new URL(this.getAttribute("lab") || defaultLab, location.href);
+      // The lab makes the cluster's requests through the relay: it gets an absolute URL.
+      if (this.getAttribute("relay")) lab.searchParams.set("relay", new URL(this.getAttribute("relay"), location.href).href);
+      frame.src = lab.href;
       root.append(style, frame);
       this._frame = frame;
       this._onMessage = (e) => this._message(e);

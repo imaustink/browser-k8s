@@ -11,6 +11,14 @@
 // static registry: files on any web server, written by
 // `browser-k8s images registry`.
 //
+// With a relay (browser-k8s relay, a small server the site runs), requests go
+// to it instead, and it makes them: every site, with every header, as a
+// server would. The page sends the node's request as HTTP/1.1 bytes in a
+// plain POST and passes the relay's answer, the site's response as HTTP/1.1
+// bytes, back to the node untouched. Images not in the static registry are
+// then pulled live: containerd falls back from the mirror to the real
+// registry, through the relay like everything else.
+//
 // No dependencies, and only type annotations Node can strip (the Node boot
 // test runs it directly).
 
@@ -23,7 +31,13 @@ export interface ByteStream {
 export interface EgressOptions {
   /** The static registry's base URL (browser-k8s images registry), if any. */
   registry?: string;
-  /** Make plain-HTTP requests over HTTPS (a page served over HTTPS can't fetch http:). */
+  /**
+   * A relay's URL (browser-k8s relay): it makes the requests instead of the
+   * page's fetch(), so they reach every site, not only those that allow
+   * pages (CORS).
+   */
+  relay?: string;
+  /** Make plain-HTTP requests over HTTPS (a page served over HTTPS can't fetch http:). Not through a relay. */
   upgradeHttp?: boolean;
   /** One line per request. */
   log?: (msg: string) => void;
@@ -44,6 +58,8 @@ interface Request {
 }
 
 interface Answer {
+  /** A whole HTTP/1.1 response, written as it is (a relay's answer). */
+  raw?: ReadableStream<Uint8Array>;
   status: number;
   statusText?: string;
   headers: [string, string][];
@@ -84,6 +100,7 @@ async function handle(req: Request, opts: EgressOptions): Promise<Answer> {
   const path = req.target.startsWith("/") ? req.target : new URL(req.target).pathname + new URL(req.target).search;
   if (!host) return text(400, "browser-k8s egress: no Host header");
   if (host.split(":")[0] === REGISTRY_HOST) return registry(req, path, opts);
+  if (opts.relay) return viaRelay(req, `${scheme}://${host}${path}`, opts.relay, opts);
   if (scheme === "http" && opts.upgradeHttp) scheme = "https";
   const url = `${scheme}://${host}${path}`;
   const f = opts.fetch ?? fetch;
@@ -116,6 +133,7 @@ async function handle(req: Request, opts: EgressOptions): Promise<Answer> {
         502,
         `browser-k8s: the browser couldn't fetch ${url}.\n` +
           `A web page can only reach sites that allow it (CORS), and this one doesn't, or it can't be reached.\n` +
+          `A relay reaches every site: run \`npx browser-k8s relay\` and give the lab its URL (?relay=URL).\n` +
           `(${err instanceof Error ? err.message : err})\n`,
       );
     }
@@ -136,6 +154,41 @@ function safelisted(h: Headers): Headers {
     if (simple && v.length <= 128) out.append(k, v);
   }
   return out;
+}
+
+// --- Through a relay -----------------------------------------------------------
+
+// Not sent to the relay: hop-by-hop headers and egress's own. The body is
+// whole here, so it gets a Content-Length of its own.
+const DROP_RELAYED = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "x-browser-k8s-scheme"]);
+
+/** The node's request as the relay takes it: HTTP/1.1, with the absolute URL in the request line (a proxy's form). */
+export function relayedRequest(req: { method: string; headers: [string, string][]; body?: Uint8Array }, url: string): Uint8Array<ArrayBuffer> {
+  const body = req.body ?? new Uint8Array();
+  const lines = [`${req.method} ${url} HTTP/1.1`];
+  for (const [k, v] of req.headers) if (!DROP_RELAYED.has(k.toLowerCase())) lines.push(`${k}: ${v}`);
+  if (body.length) lines.push(`Content-Length: ${body.length}`);
+  lines.push("", "");
+  return concat([enc.encode(lines.join("\r\n")), body]) as Uint8Array<ArrayBuffer>;
+}
+
+async function viaRelay(req: Request, url: string, relay: string, opts: EgressOptions): Promise<Answer> {
+  const f = opts.fetch ?? fetch;
+  let res: Response;
+  try {
+    // text/plain and no headers of its own: the browser sends it without asking the relay first (preflight).
+    res = await f(relay, { method: "POST", headers: { "Content-Type": "text/plain" }, body: relayedRequest(req, url), credentials: "omit", mode: "cors", redirect: "error" });
+  } catch (err) {
+    opts.log?.(`egress: ${req.method} ${url}: the relay didn't answer`);
+    return text(502, `browser-k8s: the relay (${relay}) didn't answer for ${url}.\n(${err instanceof Error ? err.message : err})\n`);
+  }
+  if (!res.ok || !res.body) {
+    const why = (await res.text().catch(() => "")).trim();
+    opts.log?.(`egress: ${req.method} ${url}: the relay said ${res.status}`);
+    return text(502, `browser-k8s: the relay (${relay}) refused ${url}: HTTP ${res.status}${why ? `\n${why}` : ""}\n`);
+  }
+  opts.log?.(`egress: ${req.method} ${url}: through the relay`);
+  return { status: 200, headers: [], raw: res.body };
 }
 
 // --- The static registry ------------------------------------------------------------
@@ -310,6 +363,7 @@ function concat(parts: Uint8Array[]): Uint8Array {
 }
 
 async function writeAnswer(w: WritableStreamDefaultWriter<Uint8Array | string>, req: Request, a: Answer): Promise<void> {
+  if (a.raw) return pipe(a.raw, w);
   // No length: the body ends when the connection does.
   const lines = [`HTTP/1.1 ${a.status} ${a.statusText || "-"}`, ...a.headers.map(([k, v]) => `${k}: ${v}`), "Connection: close", "", ""];
   await w.write(enc.encode(lines.join("\r\n")));
@@ -318,7 +372,11 @@ async function writeAnswer(w: WritableStreamDefaultWriter<Uint8Array | string>, 
     await w.write(a.body);
     return;
   }
-  const rd = a.body.getReader();
+  await pipe(a.body, w);
+}
+
+async function pipe(body: ReadableStream<Uint8Array>, w: WritableStreamDefaultWriter<Uint8Array | string>): Promise<void> {
+  const rd = body.getReader();
   for (;;) {
     const { value, done } = await rd.read();
     if (done) break;

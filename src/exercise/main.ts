@@ -270,7 +270,9 @@ function showFallback(title: string, text: string, src: Source | null): void {
   const button = $<HTMLButtonElement>("open-window");
   button.hidden = false;
   button.onclick = async () => {
-    const url = location.origin + location.pathname + (await configHash(src));
+    // The site's relay goes along; the exercise travels in the fragment.
+    const relay = new URLSearchParams(location.search).get("relay");
+    const url = location.origin + location.pathname + (relay ? `?relay=${encodeURIComponent(relay)}` : "") + (await configHash(src));
     window.open(url, "_blank");
   };
 }
@@ -426,6 +428,8 @@ async function main(): Promise<void> {
         // The lab reads image files itself (Range requests): from another site they need CORS.
         images: ex.images.map((d) => ({ ...d, url: new URL(d.url, src.base ?? location.href).href })),
         registry: ex.registry && new URL(ex.registry, src.base ?? location.href).href,
+        // The site's relay, if it runs one: ?relay= on the lab (embed.js sets it from relay="...").
+        relay: new URLSearchParams(location.search).get("relay") || undefined,
         egress: ex.egress,
       },
     );

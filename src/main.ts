@@ -59,8 +59,8 @@ function urlFor(nodes: NodeSpec[], addons: Addons, launch: boolean): string {
   // Built by hand so the node list stays readable (cp:2:2048, not cp%3A2%3A2048).
   const url = new URL(window.location.href);
   const extra = formatAddons(addons);
-  // ?images=, ?store=, ?registry= and ?egress= aren't set here, only carried along.
-  const keep = ["images", "store", "registry", "egress"].map((k) => [k, url.searchParams.get(k)]).filter(([, v]) => v);
+  // ?images=, ?store=, ?registry=, ?relay= and ?egress= aren't set here, only carried along.
+  const keep = ["images", "store", "registry", "relay", "egress"].map((k) => [k, url.searchParams.get(k)]).filter(([, v]) => v);
   url.search = `?nodes=${formatNodes(nodes)}${extra ? `&addons=${extra}` : ""}${keep.map(([k, v]) => `&${k}=${v}`).join("")}${launch ? "&launch=1" : ""}`;
   return url.href;
 }
@@ -426,7 +426,7 @@ async function main(): Promise<void> {
           if (cluster) setStatus(clusterStatus(cluster));
         },
       },
-      { addons, images: imageOptions().images.map((url) => ({ url })), store: imageOptions().store, registry: imageOptions().registry, egress: imageOptions().egress },
+      { addons, images: imageOptions().images.map((url) => ({ url })), store: imageOptions().store, registry: imageOptions().registry, relay: imageOptions().relay, egress: imageOptions().egress },
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -112,6 +112,12 @@ export interface BootOptions {
    * images from it when a Pod needs one they don't have.
    */
   registry?: string;
+  /**
+   * A relay's URL (browser-k8s relay): it makes the nodes' requests instead
+   * of the page, so they reach every site, and images not in the static
+   * registry are pulled live from their real registries.
+   */
+  relay?: string;
 }
 
 /** An image disk: a URL (absolute, or relative to the page; another origin must allow CORS) and the nodes that get it. */
@@ -186,6 +192,7 @@ export async function bootCluster(specs: NodeSpec[], files: Assets, events: Boot
         if (options.egress !== false) {
           const egress: EgressOptions = {
             registry: options.registry && new URL(options.registry, location.href).href,
+            relay: options.relay && new URL(options.relay, location.href).href,
             upgradeHttp: location.protocol === "https:",
             log: (msg) => console.debug(`[${node.name}]`, msg),
           };

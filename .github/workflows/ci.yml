@@ -67,10 +67,11 @@ jobs:
           - { name: "app, Firefox, your images", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ firefox images" }
           # The internet through the page's fetch() (live sites: GitHub, npm,
           # PyPI, Docker Hub's refusal), and a static registry made by the CLI,
-          # pulled from by a worker.
-          - { name: "app, Chromium, the internet and a registry", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ chromium egress" }
-          - { name: "app, Firefox, the internet and a registry", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ firefox egress" }
-          - { name: "app, WebKit, the internet and a registry", browsers: webkit, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ webkit egress" }
+          # pulled from by a worker. Then through the relay at /relay: a site
+          # without CORS, and an image pulled live from Docker Hub.
+          - { name: "app, Chromium, the internet, a registry and a relay", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ chromium egress,relay" }
+          - { name: "app, Firefox, the internet, a registry and a relay", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ firefox egress,relay" }
+          - { name: "app, WebKit, the internet, a registry and a relay", browsers: webkit, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ webkit egress,relay" }
           # The exercise component, on another site (it serves itself).
           - { name: "exercise, Chromium inline, lab first", browsers: chromium, run: "npm run test:exercise -- chromium" }
           - { name: "exercise, Chromium inline, worker first", browsers: chromium, run: "ORDER=worker-first npm run test:exercise -- chromium" }
@@ -79,6 +80,8 @@ jobs:
           - { name: "exercise, WebKit isolated", browsers: webkit, run: "npm run test:exercise -- isolated-webkit" }
           - { name: "exercise, Firefox isolated, your images", browsers: firefox, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o test-images.tar && IMAGES=test-images.tar npm run test:exercise -- isolated-firefox" }
           - { name: "exercise, Chromium inline, a static registry", browsers: chromium, run: "node packages/browser-k8s/cli.mjs images registry ghcr.io/stefanprodan/podinfo:6.7.1 -o test-registry && REGISTRY=test-registry npm run test:exercise -- chromium" }
+          - { name: "exercise, Chromium inline, a relay (an image pulled live)", browsers: chromium, run: "RELAY=1 npm run test:exercise -- chromium" }
+          - { name: "exercise, Firefox window, a relay (an image pulled live)", browsers: firefox, run: "RELAY=1 npm run test:exercise -- firefox" }
           # Phone sizes: Pixel (Chromium) and iPhone (WebKit).
           - { name: "phone sizes", browsers: "chromium webkit", serve: true, run: "npm run test:mobile -- http://localhost:8080/" }
     steps:
@@ -91,7 +94,8 @@ jobs:
       - name: Serve dist/
         if: matrix.serve
         run: |
-          npm start > server.log 2>&1 &
+          # With a relay at /relay; only pages opened with ?relay=/relay use it.
+          RELAY=1 npm start > server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:8080/ && exit 0; sleep 1; done
           cat server.log; exit 1
 
