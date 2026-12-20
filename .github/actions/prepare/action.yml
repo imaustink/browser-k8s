@@ -50,7 +50,7 @@ runs:
         path: |
           public/images/k8s.ext4
           public/images/k8sdata.kws.gz
-        key: k8s-ext4-${{ hashFiles('build/build-k8s-disk.sh', 'build/make-data-template.mjs', 'build/guest/**', 'build/tapbridge/**') }}
+        key: k8s-ext4-${{ hashFiles('build/build-k8s-disk.sh', 'build/make-data-template.mjs', 'build/guest/**', 'build/tapbridge/**', 'build/egress/**') }}
 
     - if: steps.disk.outputs.cache-hit != 'true'
       uses: actions/setup-go@v5

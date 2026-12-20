@@ -20,9 +20,15 @@
 // exercise also lists that file, served by the training site (another origin
 // than the lab, with CORS and Range requests), and its setup runs a redis Pod
 // from it, which must be Ready before the lab is.
+//
+// REGISTRY=path/to/dir (browser-k8s images registry ghcr.io/stefanprodan/podinfo:6.7.1):
+// the exercise names that static registry, served by the training site, and
+// its setup runs a podinfo Pod the node pulls from it (REG_IMAGE, to run
+// another image the registry has).
 
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, normalize } from "node:path";
 import { spawn } from "node:child_process";
 import { chromium, firefox, webkit } from "playwright-core";
 
@@ -31,14 +37,16 @@ const T0 = Date.now();
 const log = (...a) => console.log(`[${String(Math.round((Date.now() - T0) / 1000)).padStart(4)}s]`, ...a);
 
 const IMAGES = process.env.IMAGES ? readFileSync(process.env.IMAGES) : null;
+const REGISTRY = process.env.REGISTRY;
+const REG_IMAGE = process.env.REG_IMAGE ?? "ghcr.io/stefanprodan/podinfo:6.7.1";
 const EXERCISE = `
 title: Scale and expose a Deployment
-${IMAGES ? "images: [images.tar]\n" : ""}setup:
+${IMAGES ? "images: [images.tar]\n" : ""}${REGISTRY ? "registry: registry/\n" : ""}setup:
   manifests:
     - url: web.yaml
-${IMAGES ? "    - url: redis.yaml\n" : ""}  ready:
+${IMAGES ? "    - url: redis.yaml\n" : ""}${REGISTRY ? "    - url: pulled.yaml\n" : ""}  ready:
     - rollout: deployment/web
-${IMAGES ? "    - pods: app=redis\n" : ""}checks:
+${IMAGES ? "    - pods: app=redis\n" : ""}${REGISTRY ? "    - pods: app=pulled\n      timeout: 300\n" : ""}checks:
   - name: The web Deployment runs 3 replicas
     field: deployment/web
     jsonpath: "{.status.readyReplicas}"
@@ -72,6 +80,23 @@ spec:
   containers: [{ name: redis, image: "redis:7.4-alpine" }]
 `;
 
+const PULLED = `apiVersion: v1
+kind: Pod
+metadata: { name: pulled, labels: { app: pulled } }
+spec:
+  containers: [{ name: pulled, image: "${REG_IMAGE}" }]
+`;
+
+/** The static registry's files, as a static host serves them to another origin. */
+function serveRegistry(req, res) {
+  const file = normalize(join(REGISTRY, decodeURIComponent(req.url.split("?")[0].slice("/registry/".length))));
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  if (!file.startsWith(normalize(REGISTRY)) || !existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
+  const body = readFileSync(file);
+  res.setHeader("Content-Length", body.length).end(req.method === "HEAD" ? undefined : body);
+}
+
 /** The image file, as a static host serves it to another origin: CORS, and Range requests. */
 function serveImages(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -102,7 +127,9 @@ function host(port, labOrigin, isolated) {
     }
     if (req.url === "/web.yaml") res.end(WEB);
     else if (req.url === "/redis.yaml") res.end(REDIS);
+    else if (req.url === "/pulled.yaml") res.end(PULLED);
     else if (req.url === "/images.tar" && IMAGES) serveImages(req, res);
+    else if (req.url.startsWith("/registry/") && REGISTRY) serveRegistry(req, res);
     else res.setHeader("Content-Type", "text/html").end(page);
   });
   return new Promise((r) => server.listen(port, "127.0.0.1", () => r(server)));

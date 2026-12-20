@@ -65,6 +65,12 @@ jobs:
           # plane and a worker, with containerd's store on OPFS, and a reload.
           - { name: "app, Chromium, your images", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ chromium images,images-quota" }
           - { name: "app, Firefox, your images", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o dist/test-images.tar && npm run test:browser -- http://localhost:8080/ firefox images" }
+          # The internet through the page's fetch() (live sites: GitHub, npm,
+          # PyPI, Docker Hub's refusal), and a static registry made by the CLI,
+          # pulled from by a worker.
+          - { name: "app, Chromium, the internet and a registry", browsers: chromium, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ chromium egress" }
+          - { name: "app, Firefox, the internet and a registry", browsers: firefox, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ firefox egress" }
+          - { name: "app, WebKit, the internet and a registry", browsers: webkit, serve: true, run: "node packages/browser-k8s/cli.mjs images registry nginx:1.27-alpine -o dist/test-registry && npm run test:browser -- http://localhost:8080/ webkit egress" }
           # The exercise component, on another site (it serves itself).
           - { name: "exercise, Chromium inline, lab first", browsers: chromium, run: "npm run test:exercise -- chromium" }
           - { name: "exercise, Chromium inline, worker first", browsers: chromium, run: "ORDER=worker-first npm run test:exercise -- chromium" }
@@ -72,6 +78,7 @@ jobs:
           - { name: "exercise, Firefox isolated", browsers: firefox, run: "npm run test:exercise -- isolated-firefox" }
           - { name: "exercise, WebKit isolated", browsers: webkit, run: "npm run test:exercise -- isolated-webkit" }
           - { name: "exercise, Firefox isolated, your images", browsers: firefox, run: "node packages/browser-k8s/cli.mjs images pack redis:7.4-alpine -o test-images.tar && IMAGES=test-images.tar npm run test:exercise -- isolated-firefox" }
+          - { name: "exercise, Chromium inline, a static registry", browsers: chromium, run: "node packages/browser-k8s/cli.mjs images registry ghcr.io/stefanprodan/podinfo:6.7.1 -o test-registry && REGISTRY=test-registry npm run test:exercise -- chromium" }
           # Phone sizes: Pixel (Chromium) and iPhone (WebKit).
           - { name: "phone sizes", browsers: "chromium webkit", serve: true, run: "npm run test:mobile -- http://localhost:8080/" }
     steps:

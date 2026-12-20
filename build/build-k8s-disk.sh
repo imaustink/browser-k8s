@@ -15,6 +15,8 @@
 #   profile.sh           manifest, the shell profile (build/guest/)
 #   bin/tapbridge        the guest side of the network between nodes
 #                        (build/tapbridge, Go)
+#   bin/egress           the node's way out, through the page's fetch()
+#                        (build/egress, Go)
 #
 # Needs: curl, sha256sum (or shasum), crane (go-containerregistry), go, mke2fs
 # (e2fsprogs >= 1.43, for -d). Runs on Linux and macOS; no Docker.
@@ -116,6 +118,8 @@ install -m 644 "$crds" "$stage/addons/gateway-api-crds.yaml"
 
 echo "building tapbridge (linux/arm64)"
 (cd "$root/build/tapbridge" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$stage/bin/tapbridge" .)
+echo "building egress (linux/arm64)"
+(cd "$root/build/egress" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$stage/bin/egress" .)
 install -m 755 "$root/build/guest/k8s-boot" "$root/build/guest/k8s-ready" "$root/build/guest/web-demo" "$root/build/guest/lb-controller" "$stage/bin/"
 install -m 644 "$root/build/guest/web-demo.yaml" "$root/build/guest/web-demo.html" "$root/build/guest/addons/web-demo-ingress.yaml" "$root/build/guest/addons/web-demo-httproute.yaml" "$stage/manifests/"
 install -m 644 "$root/build/guest/addons/traefik.yaml" "$root/build/guest/addons/traefik-ingress.yaml" "$root/build/guest/addons/gateway.yaml" \

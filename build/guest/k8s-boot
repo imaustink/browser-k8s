@@ -24,6 +24,8 @@
 #   K8S_NODES   nodes in the cluster: the first control-plane node waits for
 #               all of them before it deploys the demo    (1)
 #   K8S_PORT    host vsock port tapbridge connects to      (5555)
+#   K8S_EGRESS  1: HTTP(S) out through the page (egress)    (1)
+#   K8S_EGRESS_PORT  host vsock port egress connects to    (5556)
 #   K8S_DEMO    1: deploy the nginx demo once the cluster is up (1 on the
 #               first control-plane node)
 #   K8S_ADDONS  optional components, comma-separated (none):
@@ -76,6 +78,8 @@ TOKEN=${K8S_TOKEN:-browser-k8s}
 NODES=${K8S_NODES:-1}
 ETCD=${K8S_ETCD:-0}
 PORT=${K8S_PORT:-5555}
+EGRESS=${K8S_EGRESS:-1}
+EGRESS_PORT=${K8S_EGRESS_PORT:-5556}
 ADDONS=",${K8S_ADDONS:-},"
 on() { case "$ADDONS" in *",$1,"*) echo 1 ;; *) echo 0 ;; esac; }
 LB=$(on loadbalancer)
@@ -121,6 +125,7 @@ if [ -n "$IP" ]; then
 	ip link set tap0 up
 	ip route add default via 10.99.0.254 dev tap0
 	NETARGS="--node-ip $IP --flannel-iface tap0"
+	NODEADDR=$IP
 elif ! ip route show default | grep -q .; then
 	# One node, no network: k3s needs a default route to pick the node's
 	# address, so give it a dummy interface with the address unkernel's NIC
@@ -130,8 +135,39 @@ elif ! ip route show default | grep -q .; then
 	ip link set k8s0 up
 	ip route add default via 10.0.2.2 dev k8s0
 	NETARGS=""
+	NODEADDR=10.0.2.15
 else
 	NETARGS=""
+fi
+
+# The way out (build/egress): every name resolves to 198.18.0.1, bound here,
+# so the node and its Pods (routed through the node) reach egress for any
+# host. It ends their TLS with certificates from a CA made now, which the
+# node trusts, and hands each request to the page, which makes it with
+# fetch(): sites that allow it (CORS) answer, the rest get a 502 that says
+# why. Registries don't allow it: k3s asks REGISTRY_HOST instead, which the
+# page answers from a static registry (browser-k8s images registry), and
+# falls back to the real registry (then the 502) for what isn't there.
+if [ "$EGRESS" = 1 ] && [ -x "$DISK/bin/egress" ] && [ -n "$NODEADDR" ]; then
+	"$DISK/bin/egress" ca /etc/browser-k8s/egress
+	install -m 644 /etc/browser-k8s/egress/ca.crt /usr/local/share/ca-certificates/browser-k8s-egress.crt 2>/dev/null || true
+	cat /etc/browser-k8s/egress/ca.crt >> /etc/ssl/certs/ca-certificates.crt
+	ip addr add 198.18.0.1/32 dev lo
+	setsid -f "$DISK/bin/egress" serve -ca /etc/browser-k8s/egress -port "$EGRESS_PORT" -dns "$NODEADDR:53" >>/var/log/egress.log 2>&1 </dev/null
+	# The node's address, not loopback: k3s hands this file to CoreDNS, and
+	# replaces loopback servers with 8.8.8.8. egress answers on that address
+	# only: from a wildcard socket its replies to Pods would leave from the
+	# Pod network's gateway address, and CoreDNS would drop them.
+	echo "nameserver $NODEADDR" > /etc/resolv.conf
+	mkdir -p /etc/rancher/k3s
+	{
+		echo "mirrors:"
+		for r in docker.io ghcr.io quay.io registry.k8s.io gcr.io public.ecr.aws; do
+			echo "  $r:"
+			echo "    endpoint: [\"https://registry.browser-k8s.internal\"]"
+		done
+	} > /etc/rancher/k3s/registries.yaml
+	echo "[boot] egress: HTTP(S) through the page; images from its registry" >>"$LOG"
 fi
 
 COMMON="--node-name $NODE --kubelet-arg=image-gc-high-threshold=100 $NETARGS"
@@ -251,6 +287,25 @@ if [ "$FIRST" = 1 ]; then
 	fi
 	[ "$METRICS" != 1 ] || addon metrics-server.yaml
 	[ "$STORAGE" != 1 ] || addon local-storage.yaml
+fi
+
+# Pods trust the egress CA too: containerd starts every container from a spec
+# that mounts the node's CA bundle where images keep theirs (egress spec). A
+# drop-in k3s's containerd config imports points runc at it. Here, after the
+# data disk: k3s ctr unpacks k3s's binaries into data/ first.
+if [ -e /etc/browser-k8s/egress/ca.crt ]; then
+	E=/etc/browser-k8s/egress
+	cp /etc/ssl/certs/ca-certificates.crt "$E/ca-bundle.crt"
+	if k3s ctr oci spec 2>>"$LOG" | "$DISK/bin/egress" spec -bundle "$E/ca-bundle.crt" > "$E/spec.json"; then
+		mkdir -p "$DATA/agent/etc/containerd/config-v3.toml.d"
+		cat > "$DATA/agent/etc/containerd/config-v3.toml.d/browser-k8s-egress.toml" <<-EOF
+			version = 3
+			[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+			  base_runtime_spec = "$E/spec.json"
+		EOF
+	else
+		echo "[boot] egress: Pods won't trust its CA (no base spec)" >>"$LOG"
+	fi
 fi
 
 # Everything below runs in the background so the page's exec() returns.

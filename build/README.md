@@ -11,6 +11,7 @@ time.
 | `images/*.tar`       | container images pulled for `linux/arm64` with `crane`   |
 | `bin/k8s-boot`       | [guest/k8s-boot](guest/k8s-boot): starts this node's part of the cluster |
 | `bin/tapbridge`      | [tapbridge/](tapbridge/main.go) (Go, built for `linux/arm64`): bridges `tap0` to the page, the network between nodes |
+| `bin/egress`         | [egress/](egress/main.go) (Go, `linux/arm64`): DNS, TLS and HTTP to the page's `fetch()`, the way out; and the containers' base spec |
 | `bin/k8s-ready`      | [guest/k8s-ready](guest/k8s-ready): waits for it, in the terminal |
 | `bin/web-demo`       | [guest/web-demo](guest/web-demo): deploys the nginx demo |
 | `manifests/`         | [guest/web-demo.yaml](guest/web-demo.yaml), and [guest/web-demo.html](guest/web-demo.html): the page nginx serves, a template filled in with the Pod and node |
@@ -27,7 +28,7 @@ kernel for nodes past 4 GiB (see "The wasm64 kernel" below).
 npm run build:disk        # = build/build-k8s-disk.sh [out.ext4]
 ```
 
-Needs `curl`, `crane`, Go (for tapbridge) and `mke2fs` (e2fsprogs 1.43+). No
+Needs `curl`, `crane`, Go (for tapbridge and egress) and `mke2fs` (e2fsprogs 1.43+). No
 Docker, and it runs on Linux or macOS:
 
 ```sh
@@ -60,7 +61,7 @@ Downloads are cached in `build/.cache/`. Environment: `K3S_VERSION`, `CRANE`
    drops `/run/k8s-failed` instead.
 
 Logs in the guest: `/var/log/k8s-boot.log` (the steps), `/var/log/k3s.log`
-(k3s itself) and `/var/log/tapbridge.log`.
+(k3s itself), `/var/log/tapbridge.log` and `/var/log/egress.log`.
 
 ## Testing a change
 
