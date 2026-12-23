@@ -176,6 +176,52 @@ describe("what a relay refuses", () => {
     expect(await inner("/relative")).toMatch(/400/);
   });
 
+  it("a page that went away before its request was made: no request to the site", async () => {
+    let connections = 0;
+    const count = () => connections++;
+    site.on("connection", count);
+    try {
+      // The name takes 300 ms to resolve; the page gives up after 100.
+      const relay = new URL(await relayAt({ origins: ["*"], allowPrivate: true, ports: [sitePort], maxPerClient: 2, lookup: () => new Promise((r) => setTimeout(() => r([{ address: "127.0.0.1", family: 4 }]), 300)) }));
+      await Promise.all(
+        Array.from({ length: 5 }, () => new Promise<void>((done) => {
+          const req = request({ host: relay.hostname, port: relay.port, path: relay.pathname, method: "POST", headers: { "Content-Type": "text/plain" } });
+          req.on("error", () => done());
+          req.on("close", () => done());
+          req.end(`GET http://slow.test:${sitePort}/ HTTP/1.1\r\n\r\n`);
+          setTimeout(() => req.destroy(), 100);
+        })),
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      expect(connections).toBe(0);
+    } finally {
+      site.off("connection", count);
+    }
+  });
+
+  it("behind a proxy, counts a client by the X-Forwarded-For entry the proxy added, not ones it sent", async () => {
+    // A name that never resolves holds a request's slot.
+    const relay = new URL(await relayAt({ origins: ["*"], trustProxy: true, maxPerClient: 1, lookup: () => new Promise(() => {}) }));
+    const send = (xff: string) =>
+      new Promise<number | undefined>((resolve) => {
+        const req = request({ host: relay.hostname, port: relay.port, path: relay.pathname, method: "POST", headers: { "Content-Type": "text/plain", "X-Forwarded-For": xff } }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.on("error", () => resolve(undefined));
+        req.end("GET https://hang.example/ HTTP/1.1\r\n\r\n");
+        setTimeout(() => {
+          req.destroy();
+          resolve(undefined);
+        }, 300);
+      });
+    const first = send("1.1.1.1, 203.0.113.7");
+    await new Promise((r) => setTimeout(r, 50));
+    // Another made-up first entry, the same client as the proxy saw it.
+    expect(await send("2.2.2.2, 203.0.113.7")).toBe(429);
+    expect(await first).toBeUndefined();
+  });
+
   it("bodies over its limit", async () => {
     const relay = await relayAt({ origins: ["*"], maxBody: 100 });
     expect((await post(relay, `POST https://example.com/ HTTP/1.1\r\nContent-Length: 200\r\n\r\n${"x".repeat(200)}`)).status).toBe(413);
@@ -193,7 +239,7 @@ describe("what a relay refuses", () => {
 describe("relay helpers", () => {
   it("tells public addresses from the rest", () => {
     for (const a of ["8.8.8.8", "93.184.215.14", "2606:4700::1111"]) expect(isPublicAddress(a)).toBe(true);
-    for (const a of ["127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "0.0.0.0", "::1", "::", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "not an address"])
+    for (const a of ["127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "0.0.0.0", "::1", "::", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "::127.0.0.1", "::a00:1", "64:ff9b::a00:1", "not an address"])
       expect(isPublicAddress(a), a).toBe(false);
   });
 

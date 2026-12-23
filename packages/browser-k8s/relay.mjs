@@ -81,7 +81,7 @@ for (const [net, bits] of [
   ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
 ]) RESERVED.addSubnet(net, bits, "ipv4");
 for (const [net, bits] of [
-  ["::", 128], ["::1", 128], ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["100::", 64], ["2001::", 23],
+  ["::", 96], ["::1", 128], ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["100::", 64], ["2001::", 23],
   ["2001:db8::", 32], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8],
 ]) RESERVED.addSubnet(net, bits, "ipv6");
 
@@ -145,8 +145,10 @@ export function createRelay(options = {}) {
     };
   };
 
+  // Behind a proxy, the client is the entry the proxy appended: the last one.
+  // Earlier entries come from the client itself and could be anything.
   const clientOf = (req) => {
-    const fwd = o.trustProxy && typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0].trim() : "";
+    const fwd = o.trustProxy && typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",").pop().trim() : "";
     return fwd || req.socket.remoteAddress || "?";
   };
 
@@ -275,6 +277,10 @@ async function relayOne(req, res, o, cors, resolve, log) {
   raw.push("Host", url.host);
   if (inner.body.length || !["GET", "HEAD", "DELETE", "OPTIONS"].includes(method)) raw.push("Content-Length", String(inner.body.length));
 
+  // The page may have gone away while its body was read or the name resolved:
+  // "close" has already fired (and freed its slot), so don't start a request
+  // nothing would stop.
+  if (res.destroyed) return;
   const t0 = Date.now();
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   const upstream = send({
@@ -349,6 +355,7 @@ export const RELAY_USAGE = `browser-k8s relay: a way out for the nodes, past wha
   --max-body BYTES       the largest request body (default 32 MiB)
   --max-per-client N     requests at once from one address (default 64)
   --trust-proxy          take the client's address from X-Forwarded-For
+                         (the last entry: the one your proxy added)
   --quiet                no line per request
 
 Give the lab the relay's URL: ?relay=https://relay.example.com/ on the page,

@@ -26,7 +26,7 @@ export interface RelayOptions {
   headerTimeoutMs?: number;
   /** How long a site's body may stall (default 5 min). */
   idleTimeoutMs?: number;
-  /** Take the client's address from X-Forwarded-For (behind a proxy you run). */
+  /** Take the client's address from X-Forwarded-For, its last entry (behind a proxy you run, which appends it). */
   trustProxy?: boolean;
   /** One line per request. */
   log?: (msg: string) => void;
