@@ -363,23 +363,35 @@ function concat(parts: Uint8Array[]): Uint8Array {
 }
 
 async function writeAnswer(w: WritableStreamDefaultWriter<Uint8Array | string>, req: Request, a: Answer): Promise<void> {
-  if (a.raw) return pipe(a.raw, w);
-  // No length: the body ends when the connection does.
-  const lines = [`HTTP/1.1 ${a.status} ${a.statusText || "-"}`, ...a.headers.map(([k, v]) => `${k}: ${v}`), "Connection: close", "", ""];
-  await w.write(enc.encode(lines.join("\r\n")));
-  if (req.method === "HEAD" || !a.body) return;
-  if (a.body instanceof Uint8Array) {
-    await w.write(a.body);
-    return;
+  // A body that isn't written in full is cancelled, so the request behind it (a relay's
+  // connection, a fetch()) ends now rather than at the other end's idle timeout.
+  const stream = a.raw ?? (a.body instanceof ReadableStream ? a.body : undefined);
+  try {
+    if (a.raw) return await pipe(a.raw, w);
+    // No length: the body ends when the connection does.
+    const lines = [`HTTP/1.1 ${a.status} ${a.statusText || "-"}`, ...a.headers.map(([k, v]) => `${k}: ${v}`), "Connection: close", "", ""];
+    await w.write(enc.encode(lines.join("\r\n")));
+    if (req.method === "HEAD" || !a.body) return void (await stream?.cancel().catch(() => {}));
+    if (a.body instanceof Uint8Array) return await w.write(a.body);
+    await pipe(a.body, w);
+  } catch (err) {
+    // pipe() has cancelled a stream it was reading; one it never got to is cancelled here.
+    if (stream && !stream.locked) await stream.cancel(err).catch(() => {});
+    throw err;
   }
-  await pipe(a.body, w);
 }
 
 async function pipe(body: ReadableStream<Uint8Array>, w: WritableStreamDefaultWriter<Uint8Array | string>): Promise<void> {
   const rd = body.getReader();
-  for (;;) {
-    const { value, done } = await rd.read();
-    if (done) break;
-    await w.write(value);
+  try {
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      await w.write(value);
+    }
+  } catch (err) {
+    // The node stopped reading (or the body failed): stop what's behind the body too.
+    await rd.cancel(err).catch(() => {});
+    throw err;
   }
 }
