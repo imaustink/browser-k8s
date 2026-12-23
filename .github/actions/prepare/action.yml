@@ -41,7 +41,17 @@ runs:
         # e2fsprogs installs at the same time.
         echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99-lock-timeout > /dev/null
         if [ "${{ steps.browsers.outputs.cache-hit }}" = true ]; then cmd=install-deps; else cmd="install --with-deps"; fi
-        (npx playwright-core $cmd ${{ inputs.browsers }} > /tmp/playwright.log 2>&1; echo $? > /tmp/playwright.done) &
+        # An apt mirror or a download can stall with no error (a WebKit job sat
+        # 20 minutes in install-deps): give each try 7 minutes, and try twice.
+        (
+          for try in 1 2; do
+            # A try cut off mid-install can leave dpkg half done.
+            if [ "$try" -gt 1 ]; then sudo dpkg --configure -a >> /tmp/playwright.log 2>&1 || true; fi
+            timeout -k 30 420 npx playwright-core $cmd ${{ inputs.browsers }} >> /tmp/playwright.log 2>&1 && rc=0 && break || rc=$?
+            echo "playwright-core $cmd: try $try ended with $rc" >> /tmp/playwright.log
+          done
+          echo $rc > /tmp/playwright.done
+        ) &
 
     - name: Restore the k8s disk
       id: disk
