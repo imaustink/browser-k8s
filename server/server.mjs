@@ -6,18 +6,29 @@
 // the guest reads its disk images (images/*.erofs, images/*.ext4) in ranges.
 //
 // Usage: npm run build && npm start
+//
+// RELAY=1 also runs a relay (browser-k8s relay) at /relay, for pages from
+// this server (and RELAY_ORIGINS, comma-separated): open the page with
+// ?relay=/relay and the cluster reaches every site and pulls images live.
 
 import { createReadStream } from "node:fs";
 import { createServer } from "node:http";
 import { stat } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRelay } from "../packages/browser-k8s/relay.mjs";
 
 const root = fileURLToPath(new URL("../dist", import.meta.url));
 const port = Number(process.env.PORT) || 8080;
 // HEADERS=none serves without the isolation headers, like GitHub Pages: the
 // service worker (coi-serviceworker.js) has to provide them.
 const isolate = process.env.HEADERS !== "none";
+const relay = /^(1|on|true)$/i.test(process.env.RELAY ?? "")
+  ? createRelay({
+      origins: ["self", ...(process.env.RELAY_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean)],
+      log: (msg) => console.log(msg),
+    })
+  : null;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -44,6 +55,7 @@ const server = createServer(async (req, res) => {
 
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (relay && (url.pathname === "/relay" || url.pathname === "/relay/")) return relay(req, res);
     // Prevent path traversal: normalize and confine to root.
     const rel = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
     let filePath = join(root, rel);
@@ -93,5 +105,6 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, () => {
   console.log(`browser-k8s serving ${root} on http://localhost:${port}`);
+  if (relay) console.log("Relay at /relay (open the page with ?relay=/relay).");
   console.log(isolate ? "Isolation headers enabled (cross-origin isolated); Range requests supported." : "No isolation headers (like GitHub Pages); Range requests supported.");
 });

@@ -60,8 +60,8 @@ command (`run`). The full format is in
 ## Your own images
 
 The cluster can't reach a registry (it reaches the internet only as far as a
-web page can: GitHub's raw files, npm, PyPI), so its images come in a file you
-serve next to the exercise. The package's command makes it, with no Docker:
+web page can: GitHub's raw files, npm, PyPI) unless you run a relay (below),
+so its images come in a file you serve next to the exercise. The package's command makes it, with no Docker:
 
 ```sh
 npx browser-k8s images pack redis:7.4-alpine ghcr.io/acme/api:v3 ./my-app.tar -o images.tar
@@ -87,6 +87,33 @@ registry: registry/        # in the exercise
 Details in
 [docs/exercises.md](https://github.com/imaustink/browser-k8s/blob/main/docs/exercises.md#images).
 
+## The whole internet: a relay
+
+Optionally, run a relay next to your site: a small Node server that makes
+the cluster's requests for it. Then the nodes reach every site, not only
+those that allow web pages, and any image is pulled live from Docker Hub,
+ghcr.io and the rest when a Pod needs it.
+
+```sh
+npx browser-k8s relay --origin https://browser-k8s.kurpuis.com   # listens on 8787
+```
+
+```html
+<k8s-exercise src="exercise.yaml" relay="https://relay.example.com/"></k8s-exercise>
+```
+
+The requests come from the lab, so `--origin` is the lab's origin: the
+hosted lab's, as above, or yours if you host the lab (the `lab` attribute),
+which keeps other sites that embed the hosted lab from using your relay. It
+reaches only public addresses on ports 80 and 443 (`--allow-host` narrows
+it further). Run it behind HTTPS. To put it in your own Node server instead:
+
+```js
+import { createRelay } from "browser-k8s/relay";
+const relay = createRelay({ origins: ["https://lab.example.com"] });
+// http.createServer((req, res) => req.url === "/relay" ? relay(req, res) : ...)
+```
+
 ## Attributes, events and methods
 
 | Attribute | |
@@ -94,6 +121,7 @@ Details in
 | `src` | the exercise file, relative to the page (or put it inline) |
 | `height` | pixels or any CSS length (default `560px`) |
 | `lab` | the lab page (default: the hosted lab, `https://browser-k8s.kurpuis.com/exercise.html`) |
+| `relay` | a relay's URL (`browser-k8s relay`): the cluster reaches every site and pulls images live |
 
 | Event | `detail` |
 | --- | --- |

@@ -25,6 +25,10 @@
 // the exercise names that static registry, served by the training site, and
 // its setup runs a podinfo Pod the node pulls from it (REG_IMAGE, to run
 // another image the registry has).
+//
+// RELAY=1: the lab's server also runs a relay (browser-k8s relay, at /relay,
+// for the lab's origin), the element names it (relay="..."), and the setup
+// runs a Pod whose image (alpine:3.21) is pulled live from Docker Hub through it.
 
 import { createServer } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -39,14 +43,15 @@ const log = (...a) => console.log(`[${String(Math.round((Date.now() - T0) / 1000
 const IMAGES = process.env.IMAGES ? readFileSync(process.env.IMAGES) : null;
 const REGISTRY = process.env.REGISTRY;
 const REG_IMAGE = process.env.REG_IMAGE ?? "ghcr.io/stefanprodan/podinfo:6.7.1";
+const RELAY = /^(1|on|true)$/i.test(process.env.RELAY ?? "");
 const EXERCISE = `
 title: Scale and expose a Deployment
 ${IMAGES ? "images: [images.tar]\n" : ""}${REGISTRY ? "registry: registry/\n" : ""}setup:
   manifests:
     - url: web.yaml
-${IMAGES ? "    - url: redis.yaml\n" : ""}${REGISTRY ? "    - url: pulled.yaml\n" : ""}  ready:
+${IMAGES ? "    - url: redis.yaml\n" : ""}${REGISTRY ? "    - url: pulled.yaml\n" : ""}${RELAY ? "    - url: live.yaml\n" : ""}  ready:
     - rollout: deployment/web
-${IMAGES ? "    - pods: app=redis\n" : ""}${REGISTRY ? "    - pods: app=pulled\n      timeout: 300\n" : ""}checks:
+${IMAGES ? "    - pods: app=redis\n" : ""}${REGISTRY ? "    - pods: app=pulled\n      timeout: 300\n" : ""}${RELAY ? "    - pods: app=live\n      timeout: 300\n" : ""}checks:
   - name: The web Deployment runs 3 replicas
     field: deployment/web
     jsonpath: "{.status.readyReplicas}"
@@ -87,6 +92,13 @@ spec:
   containers: [{ name: pulled, image: "${REG_IMAGE}" }]
 `;
 
+const LIVE = `apiVersion: v1
+kind: Pod
+metadata: { name: live, labels: { app: live } }
+spec:
+  containers: [{ name: live, image: "alpine:3.21", command: ["sleep", "3600"] }]
+`;
+
 /** The static registry's files, as a static host serves them to another origin. */
 function serveRegistry(req, res) {
   const file = normalize(join(REGISTRY, decodeURIComponent(req.url.split("?")[0].slice("/registry/".length))));
@@ -118,7 +130,7 @@ function host(port, labOrigin, isolated) {
   const page = `<!doctype html><meta charset="utf-8"><title>Lesson</title>
 <script src="${labOrigin}/embed.js"></script>
 <h1>Lesson</h1>
-<k8s-exercise height="520"><script type="text/yaml">${EXERCISE}</script></k8s-exercise>
+<k8s-exercise height="520"${RELAY ? ` relay="${labOrigin}/relay"` : ""}><script type="text/yaml">${EXERCISE}</script></k8s-exercise>
 <script>window.events = []; for (const t of ["k8s-exercise-status", "k8s-exercise-validated"]) document.querySelector("k8s-exercise").addEventListener(t, (e) => events.push([t, e.detail]));</script>`;
   const server = createServer((req, res) => {
     if (isolated) {
@@ -128,6 +140,7 @@ function host(port, labOrigin, isolated) {
     if (req.url === "/web.yaml") res.end(WEB);
     else if (req.url === "/redis.yaml") res.end(REDIS);
     else if (req.url === "/pulled.yaml") res.end(PULLED);
+    else if (req.url === "/live.yaml") res.end(LIVE);
     else if (req.url === "/images.tar" && IMAGES) serveImages(req, res);
     else if (req.url.startsWith("/registry/") && REGISTRY) serveRegistry(req, res);
     else res.setHeader("Content-Type", "text/html").end(page);
@@ -136,7 +149,7 @@ function host(port, labOrigin, isolated) {
 }
 
 function lab(port, headers) {
-  const child = spawn(process.execPath, ["server/server.mjs"], { env: { ...process.env, PORT: String(port), HEADERS: headers }, stdio: "ignore" });
+  const child = spawn(process.execPath, ["server/server.mjs"], { env: { ...process.env, PORT: String(port), HEADERS: headers, RELAY: RELAY ? "1" : "" }, stdio: "ignore" });
   return new Promise((r) => setTimeout(() => r(child), 500));
 }
 

@@ -416,10 +416,23 @@ const USAGE = `browser-k8s images: package container images for a browser-k8s cl
 IMAGE is a reference (nginx:1.27, ghcr.io/acme/api:v3, ...@sha256:...) or an
 image archive (docker save, podman save, crane pull, an OCI archive). Serve
 FILE with your page and list it under images: in the cluster's config.
-Private registries: docker login, or BROWSER_K8S_AUTH="host=user:token".`;
+Private registries: docker login, or BROWSER_K8S_AUTH="host=user:token".
+
+  browser-k8s relay [--origin URL] [--port N] ...
+                                             run a relay: the nodes reach any site, and
+                                             pull images live (browser-k8s relay --help)`;
 
 export async function main(argv) {
   const [group, cmd, ...rest] = argv;
+  if (group === "relay") {
+    const { RELAY_USAGE, serveRelay } = await import("./relay.mjs");
+    if (argv.includes("-h") || argv.includes("--help") || cmd === "help") {
+      console.log(RELAY_USAGE);
+      return 0;
+    }
+    await serveRelay(argv.slice(1));
+    return new Promise(() => {}); // until the process is stopped
+  }
   if (group !== "images" || !cmd || cmd === "help" || rest.includes("-h") || rest.includes("--help")) {
     console.log(USAGE);
     return group === "images" || !group || group === "help" || group === "--help" || group === "-h" ? 0 : 2;

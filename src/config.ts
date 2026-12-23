@@ -281,10 +281,11 @@ export function initialCluster(maxMiB = MEMORY_MAX_MIB): { nodes: NodeSpec[]; ad
  * and whether containerd keeps its store on the data disk (`?store=memory`:
  * in RAM, as before). Not set in the launcher: kept in its links as given.
  */
-export function imageOptions(search = window.location.search): { images: string[]; store: boolean; registry?: string; egress: boolean } {
+export function imageOptions(search = window.location.search): { images: string[]; store: boolean; registry?: string; relay?: string; egress: boolean } {
   const params = new URLSearchParams(search);
   return {
     registry: params.get("registry") || undefined,
+    relay: params.get("relay") || undefined,
     egress: params.get("egress") !== "off",
     images: (params.get("images") ?? "").split(",").map((u) => u.trim()).filter(Boolean),
     store: params.get("store") !== "memory",

@@ -312,6 +312,20 @@ containerd's default: the node's bundle mounted read-only at
 and `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` for runtimes that keep
 their own roots. A Pod's own volume at those paths wins.
 
+**A relay.** With `?relay=URL` (the element's `relay` attribute), the page
+doesn't `fetch()` the sites: it sends each request to a relay
+([packages/browser-k8s/relay.mjs](../packages/browser-k8s/relay.mjs), `npx
+browser-k8s relay`), a Node server the site runs. The request goes as
+HTTP/1.1 bytes with the absolute URL in the request line (a proxy's form),
+in a `POST` with `Content-Type: text/plain` and no headers of its own: a
+simple request, so the browser sends it without a preflight, and nothing
+limits the headers inside. The relay checks the page's Origin, the target
+(http or https, ports 80 and 443, its host lists), resolves the name and
+refuses private and reserved addresses, connects to the address it checked,
+and answers with the site's response as HTTP/1.1 bytes: no redirects
+followed, nothing decoded, only hop-by-hop headers dropped, the body ending
+at the close. The page writes that to the vsock connection as it is.
+
 **A static registry.** No registry allows pages, so k3s's `registries.yaml`
 makes `registry.browser-k8s.internal` the mirror for Docker Hub, ghcr.io,
 quay.io, registry.k8s.io, gcr.io and public ECR. The page answers that name
@@ -320,7 +334,9 @@ sha256-HEX>` and `<base>/blobs/sha256-HEX`, written by `browser-k8s images
 registry` (containerd names the registry in `?ns=`). It sets the content type
 from the manifest's `mediaType` and computes the digest, as a registry would.
 A miss is a registry 404, and containerd falls back to the real registry,
-which gets the 502.
+which gets the 502, or, through a relay, answers: containerd then fetches a
+token from the registry's auth server and follows the blob redirects to its
+CDN, all through the relay, and the image is pulled live.
 
 The trick that removes the old `imagePullPolicy: Never` rule: **avoid
 `:latest` tags.** Kubernetes defaults the pull policy to `Always` for

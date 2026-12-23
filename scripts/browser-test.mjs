@@ -48,6 +48,11 @@
 //     with their clients' headers, and kubectl apply -f https://...; Docker
 //     Hub gets a 502 that says why; the worker pulls nginx:1.27-alpine from
 //     the static registry; Pods fetch over HTTP and HTTPS.
+//   - relay: needs the page served with a relay at /relay (RELAY=1 npm
+//     start) and the internet: a site that doesn't allow pages answers, Docker
+//     Hub asks for a token (a 401, not the page's 502), and a Pod's image that
+//     isn't on the node or in a static registry is pulled live from Docker
+//     Hub; a Pod reaches the same site over HTTPS.
 //
 // Browsers: `npx playwright-core install chromium firefox webkit`, or set
 // CHROME to a Chrome binary to use it instead of Playwright's Chromium.
@@ -583,8 +588,38 @@ async function egress(engine) {
   }
 }
 
+/**
+ * Through a relay (browser-k8s relay, at /relay on the page's server: RELAY=1
+ * npm start): the nodes reach sites that don't allow pages, and pull images
+ * live from their registries.
+ */
+async function relay(engine) {
+  const { browser, page } = await open(engine, { query: "?nodes=cp:2:2048&relay=/relay&launch=1" });
+  try {
+    await until("the cluster ready", async () => /^ready/.test((await page.textContent("#status")) ?? ""), 600);
+    const cp = nodeSh(page, 0);
+    const site = await cp("curl -sS -m 60 https://example.com/ | grep -o '<title>[^<]*'");
+    if (!/Example Domain/.test(site)) throw new Error(`example.com (no CORS) through the relay:\n${site}`);
+    log(`${engine}: relay: example.com (no CORS) answers`);
+    const hub = await cp("curl -sS -m 60 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/");
+    if (hub !== "401") throw new Error(`Docker Hub should ask for a token (401), not ${hub}`);
+    log(`${engine}: relay: Docker Hub answers itself (401, a token please)`);
+    await cp("kubectl run live --image=alpine:3.21 --restart=Never --command -- sleep 3600");
+    await until("alpine:3.21 pulled live from Docker Hub", async () => (await cp("kubectl get pod live -o jsonpath='{.status.phase}'")) === "Running", 300).catch(async (e) => {
+      log(await cp("kubectl describe pod live | tail -n 15"));
+      throw e;
+    });
+    log(`${engine}: relay: alpine:3.21 pulled live from Docker Hub`);
+    const fromPod = await cp("kubectl exec live -- wget -qO- https://example.com/ | grep -o '<title>[^<]*'");
+    if (!/Example Domain/.test(fromPod)) throw new Error(`example.com from a Pod:\n${fromPod}`);
+    log(`${engine}: relay: a Pod reached example.com over HTTPS`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of engines) {
-  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images, "images-quota": imagesQuota, egress };
+  const tests = { refuses, boots, multinode, ha, addons, "addons-single": addonsSingle, large, images, "images-quota": imagesQuota, egress, relay };
   for (const [name, test] of Object.entries(tests).filter(([n]) => only.includes(n))) {
     try {
       await test(engine);

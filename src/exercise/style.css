@@ -67,6 +67,17 @@ body {
   max-width: 40ch;
 }
 
+/* The relay the cluster's traffic goes through, if any (?relay=). */
+.relay-note {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 40ch;
+}
+
 .readiness .time {
   font: 12px ui-monospace, Menlo, Consolas, monospace;
   color: var(--muted);
@@ -419,6 +430,12 @@ button.quiet {
     order: 3;
     flex-basis: 100%;
     margin-left: 0;
+  }
+
+  .relay-note {
+    order: 4;
+    flex-basis: 100%;
+    max-width: none;
   }
 
   .readiness .label {

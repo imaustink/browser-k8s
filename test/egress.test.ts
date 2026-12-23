@@ -107,6 +107,41 @@ describe("serveEgress", () => {
     expect(bodies).toEqual(["hello world", "hello world"]);
   });
 
+  it("stops reading the answer when the node stops taking it", async () => {
+    // A body that would go on for ever: only a cancel ends it.
+    const cancelled = vi.fn();
+    const endless = () =>
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          c.enqueue(new Uint8Array(1024));
+        },
+        cancel: cancelled,
+      });
+    const bytes = new TextEncoder().encode(get("example.com", "/big"));
+    const run = async (opts: EgressOptions, failAfter: number) => {
+      let writes = 0;
+      const readable = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(bytes);
+          c.close();
+        },
+      });
+      const writable = new WritableStream<Uint8Array | string>({
+        write() {
+          if (++writes > failAfter) throw new Error("the node hung up");
+        },
+      });
+      await serveEgress({ readable, writable }, opts);
+    };
+    const fetch = vi.fn(async () => new Response(endless()));
+    // Mid-body (a ^C on curl) and before the body, on the status line.
+    await run({ fetch: fetch as typeof globalThis.fetch }, 3);
+    await run({ fetch: fetch as typeof globalThis.fetch }, 0);
+    // A relay's answer is written as it is: the same when the node hangs up.
+    await run({ fetch: fetch as typeof globalThis.fetch, relay: "https://relay.example/" }, 3);
+    expect(cancelled).toHaveBeenCalledTimes(3);
+  });
+
   it("answers nothing to a connection that sends nothing", async () => {
     const fetch = vi.fn();
     const r = await exchange("", { fetch: fetch as typeof globalThis.fetch });

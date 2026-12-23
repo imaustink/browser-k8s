@@ -56,6 +56,14 @@ describe("<k8s-exercise>", () => {
     expect(frame.style.height).toBe("70vh");
   });
 
+  it("gives the lab the site's relay, as an absolute URL", () => {
+    const { frame } = mount(`<k8s-exercise lab="https://lab.example/exercise.html?x=1" relay="/relay"><script type="text/yaml">a: 1</script></k8s-exercise>`);
+    const src = new URL(frame.getAttribute("src")!);
+    expect(src.origin + src.pathname).toBe("https://lab.example/exercise.html");
+    expect(src.searchParams.get("x")).toBe("1");
+    expect(src.searchParams.get("relay")).toBe(new URL("/relay", location.href).href);
+  });
+
   it("answers the lab's hello with the inline exercise, dedented", async () => {
     const { posted, fromLab } = mount(`<k8s-exercise>
       <script type="text/yaml">

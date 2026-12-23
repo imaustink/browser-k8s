@@ -109,7 +109,8 @@ Checks run as root on a node, through the same `kubectl` the learner uses, so
 
 The cluster reaches the internet only as far as a web page can (see "The
 internet" below), and no registry allows that. Out of the box, Pods can use
-the images on the k8s disk: `nginx:alpine` and `busybox:1.37`.
+the images on the k8s disk: `nginx:alpine` and `busybox:1.37`. With a relay
+(below), images are also pulled live from their registries.
 
 For your own, package them into one file with the npm package's command and
 serve it next to the exercise:
@@ -180,6 +181,36 @@ with a 502 whose body says why. The node and its Pods trust the certificates
 this takes, with no setup. Only ports 80 and 443. `egress: false` in the
 exercise turns it off.
 
+#### A relay
+
+If your site runs a relay, the cluster gets the whole internet: Docker Hub
+and every other registry (any image, pulled live when a Pod needs it), Linux
+package mirrors, any API. A relay is a small Node server that makes the
+nodes' requests for them:
+
+```sh
+npx browser-k8s relay --origin https://lab.example.com --port 8787
+```
+
+```html
+<k8s-exercise src="exercise.yaml" relay="https://relay.example.com/"></k8s-exercise>
+```
+
+`--origin` is the lab's origin, where `exercise.html` is served, not the
+training site's: the element passes the relay's URL to the lab, and the
+requests come from the lab. With the hosted lab that is
+`https://browser-k8s.kurpuis.com`, which any site can embed, so any site that
+knows your relay's URL could use it; host the lab yourself (`npm run build`,
+`dist/`) for a relay only your site uses. Run it behind HTTPS. A static registry still
+comes first: what it has is pulled from it. A relay reaches only public
+addresses on ports 80 and 443, and `--allow-host` narrows it to the sites
+an exercise needs (`--allow-host '*.docker.io' --allow-host
+production.cloudflare.docker.com --allow-host '*.r2.cloudflarestorage.com'`
+for Docker Hub; its blob hosts change, so check the domains Docker's docs
+list for firewalls). The
+relay sees the cluster's HTTPS decrypted, so the training site should run its
+own. See the README's "Through a relay".
+
 ## The element
 
 | Attribute | |
@@ -187,6 +218,7 @@ exercise turns it off.
 | `src` | the exercise file, relative to the page. Or put it inline: `<script type="text/yaml">…</script>` inside the element (indentation is removed) |
 | `height` | the lab's height: a number of pixels or any CSS length (default `560px`) |
 | `lab` | the lab page, if it isn't `exercise.html` next to `embed.js` (from npm, the default is the hosted lab, https://browser-k8s.kurpuis.com/exercise.html) |
+| `relay` | a relay's URL (`browser-k8s relay`), relative to the page: the cluster reaches every site through it and pulls images live (see "A relay") |
 
 The page fetches the exercise file and any manifests given by `url`. They're on
 the training site, so they need no CORS.

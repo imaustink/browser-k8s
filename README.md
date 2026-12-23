@@ -268,7 +268,8 @@ below), so they reach the sites that allow web pages to: GitHub's raw files,
 npm, PyPI. Registries and Linux package mirrors don't, so `docker pull`-style
 pulls from Docker Hub and `apk add` or `apt install` in a container fail.
 Images come from the k8s disk, your image files, or a static registry you
-serve. These are baked into the k8s disk and imported at boot:
+serve, unless you run a relay (see "Through a relay"), which gives the nodes
+the whole internet and live pulls. These are baked into the k8s disk and imported at boot:
 
 | Image                                  | Use                       |
 | -------------------------------------- | ------------------------- |
@@ -366,6 +367,50 @@ the site's leave (npm's `npm-command`, pip's `Cache-Control`) are dropped
 when a site refuses them. Only HTTP and HTTPS, on ports 80 and 443; no other protocols. A
 page served over HTTPS makes plain-HTTP requests over HTTPS, since it can't
 fetch `http:` URLs. `?egress=off` turns it off.
+
+### Through a relay
+
+A relay is an optional server, run next to the page, that makes the nodes'
+requests instead of the page's `fetch()`. Then they reach every site, with
+every header, as a server would: Docker Hub, `apk add`, any API. Images that
+aren't on a node or in your static registry are pulled live: containerd
+falls back from the static registry to the real one, through the relay.
+
+```sh
+npx browser-k8s relay --origin https://k8s.example.com   # the page's origin; port 8787
+# then open the page with ?relay=https://relay.example.com/
+```
+
+Or with this repo's server, at `/relay` on the page's own origin:
+
+```sh
+npm run build && RELAY=1 npm start       # then open http://localhost:8080/?relay=/relay
+RELAY=1 npm run dev                      # the same in the dev server
+```
+
+The page sends each request, as HTTP/1.1 bytes, in a plain `POST` (no CORS
+preflight), and passes the relay's answer, the site's response as HTTP/1.1
+bytes, back to the node untouched: redirects, compression and cookies as the
+site sent them. In code: `createRelay()` from `browser-k8s/relay` is a Node
+request handler to put in your own server.
+
+A relay is a door to the internet for whoever can reach it, so it takes
+requests only from pages on the origins you give (`--origin`; by default its
+own host), and only to public addresses on ports 80 and 443: never private,
+loopback or link-local ones (your cloud's metadata service included),
+checked after DNS and connected to as checked. `--allow-host` and
+`--deny-host` narrow the sites (`*.docker.io`). Other clients can fake an
+Origin, so treat it as an open proxy to the public internet, and put it
+behind HTTPS (a page served over HTTPS can't use an `http:` relay). Pulls
+from Docker Hub count against the relay's address (anonymous limits).
+`npx browser-k8s relay --help` lists the options.
+
+A relay sees everything the cluster sends, in plain text: the page ends the
+Pods' TLS itself (the egress CA) and passes the decrypted request on, so
+`Authorization` headers, registry tokens and whatever is typed into `curl`
+reach the relay. Use only a relay you trust. `?relay=` comes from the page's
+URL, so a link can set it; the status bar (and the lab's header) then says
+"through relay HOST".
 
 ## Adding an image to the k8s disk
 

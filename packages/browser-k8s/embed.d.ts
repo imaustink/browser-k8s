@@ -44,7 +44,9 @@ export interface K8sExerciseEventMap extends HTMLElementEventMap {
 /**
  * `<k8s-exercise src="exercise.yaml">`, or with the exercise inline in a
  * `<script type="text/yaml">` child. Attributes: `src`, `height` (pixels or
- * any CSS length, default 560px), `lab` (the lab page, default the hosted one).
+ * any CSS length, default 560px), `lab` (the lab page, default the hosted one),
+ * `relay` (a relay's URL: `browser-k8s relay`, which lets the cluster reach
+ * any site and pull images live).
  */
 export interface K8sExerciseElement extends HTMLElement {
   readonly state: K8sExerciseState;
