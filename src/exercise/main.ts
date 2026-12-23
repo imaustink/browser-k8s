@@ -127,6 +127,24 @@ interface Step {
 }
 
 const readiness = $<HTMLSpanElement>("readiness");
+
+// ?relay= sends the cluster's traffic, HTTPS decrypted, to that host: always say so.
+{
+  const relay = new URLSearchParams(location.search).get("relay");
+  if (relay) {
+    let host = relay;
+    try {
+      host = new URL(relay, location.href).host;
+    } catch {
+      // Shown as given.
+    }
+    const note = document.createElement("span");
+    note.className = "relay-note";
+    note.textContent = `through relay ${host}`;
+    note.title = `The cluster's traffic goes through the relay at ${host}`;
+    readiness.after(note);
+  }
+}
 const steps = new Map<string, Step>();
 const started = performance.now();
 let timer = 0;

@@ -31,8 +31,19 @@ import { say, TerminalPanes } from "./terminals";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const statusEl = $<HTMLSpanElement>("status");
+// ?relay= sends the cluster's traffic, HTTPS decrypted, to that host: always say so.
+const relayHost = ((): string | undefined => {
+  const relay = imageOptions().relay;
+  if (!relay) return undefined;
+  try {
+    return new URL(relay, location.href).host;
+  } catch {
+    return relay;
+  }
+})();
+if (relayHost) statusEl.title = `The cluster's traffic goes through the relay at ${relayHost}`;
 const setStatus = (text: string): void => {
-  statusEl.textContent = text;
+  statusEl.textContent = relayHost ? `${text} · through relay ${relayHost}` : text;
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

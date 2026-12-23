@@ -405,6 +405,13 @@ behind HTTPS (a page served over HTTPS can't use an `http:` relay). Pulls
 from Docker Hub count against the relay's address (anonymous limits).
 `npx browser-k8s relay --help` lists the options.
 
+A relay sees everything the cluster sends, in plain text: the page ends the
+Pods' TLS itself (the egress CA) and passes the decrypted request on, so
+`Authorization` headers, registry tokens and whatever is typed into `curl`
+reach the relay. Use only a relay you trust. `?relay=` comes from the page's
+URL, so a link can set it; the status bar (and the lab's header) then says
+"through relay HOST".
+
 ## Adding an image to the k8s disk
 
 1. Add its reference (with a tag that isn't `:latest`) to `IMAGES` in

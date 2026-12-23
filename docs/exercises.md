@@ -205,7 +205,11 @@ knows your relay's URL could use it; host the lab yourself (`npm run build`,
 comes first: what it has is pulled from it. A relay reaches only public
 addresses on ports 80 and 443, and `--allow-host` narrows it to the sites
 an exercise needs (`--allow-host '*.docker.io' --allow-host
-production.cloudflare.docker.com`). See the README's "Through a relay".
+production.cloudflare.docker.com --allow-host '*.r2.cloudflarestorage.com'`
+for Docker Hub; its blob hosts change, so check the domains Docker's docs
+list for firewalls). The
+relay sees the cluster's HTTPS decrypted, so the training site should run its
+own. See the README's "Through a relay".
 
 ## The element
 
