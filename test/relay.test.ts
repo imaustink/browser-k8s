@@ -267,5 +267,10 @@ describe("relay helpers", () => {
     const o = parseRelayArgs(["--port", "9000", "--origin", "https://a.example/,https://b.example", "--allow-host", "*.docker.io", "--allow-private"]);
     expect(o).toMatchObject({ port: 9000, origins: ["https://a.example", "https://b.example"], allowHosts: ["*.docker.io"], allowPrivate: true });
     expect(() => parseRelayArgs(["--nope"])).toThrow(/unknown option/);
+    expect(parseRelayArgs(["--max-body", "1048576", "--max-per-client", "4"])).toMatchObject({ maxBody: 1048576, maxPerClient: 4 });
+    for (const bad of ["64MiB", "lots", "0", "-1", "1.5", ""]) {
+      expect(() => parseRelayArgs(["--max-body", bad])).toThrow(/--max-body needs a positive whole number/);
+      expect(() => parseRelayArgs(["--max-per-client", bad])).toThrow(/--max-per-client needs a positive whole number/);
+    }
   });
 });

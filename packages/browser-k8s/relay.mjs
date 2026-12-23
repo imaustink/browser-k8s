@@ -377,8 +377,12 @@ export function parseRelayArgs(argv) {
     else if (a === "--allow-host") opts.allowHosts.push(...value().split(",").map((s) => s.trim()).filter(Boolean));
     else if (a === "--deny-host") opts.denyHosts.push(...value().split(",").map((s) => s.trim()).filter(Boolean));
     else if (a === "--allow-private") opts.allowPrivate = true;
-    else if (a === "--max-body") opts.maxBody = Number(value());
-    else if (a === "--max-per-client") opts.maxPerClient = Number(value());
+    else if (a === "--max-body" || a === "--max-per-client") {
+      // NaN would turn the limit off (size > NaN is never true): refuse it.
+      const n = Number(value());
+      if (!Number.isInteger(n) || n < 1) throw new Error(`relay: ${a} needs a positive whole number`);
+      opts[a === "--max-body" ? "maxBody" : "maxPerClient"] = n;
+    }
     else if (a === "--trust-proxy") opts.trustProxy = true;
     else if (a === "--quiet") opts.quiet = true;
     else throw new Error(`relay: unknown option ${a}`);
